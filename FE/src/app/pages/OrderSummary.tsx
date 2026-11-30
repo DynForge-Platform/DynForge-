@@ -23,7 +23,7 @@ import { MouseFollowLight } from '../components/MouseFollowLight';
 import { GsapCounter } from '../components/GsapCounter';
 import { createBooking, payBooking } from '../services/bookingService';
 import { isObjectId, getMentorById, backendToMentor } from '../services/mentorService';
-import { getWallet, topUp, confirmPayos } from '../services/walletService';
+import { getWallet, topUp, confirmPayos, topUpErrorMessage } from '../services/walletService';
 import { toast } from 'sonner';
 
 interface BookingState {
@@ -129,6 +129,12 @@ function OrderTopUpModal({
       toast.error(lang === 'vi' ? 'Số tiền nạp tối đa là 50.000.000₫' : 'Maximum top-up is 50,000,000₫');
       return;
     }
+    // Open the checkout tab NOW, while still inside the click. Chrome blocks window.open() that runs
+    // after a slow network call, so we open a placeholder first and point it at PayOS once ready.
+    const payTab = window.open('', '_blank');
+    try {
+      payTab?.document.write('<title>PayOS</title><p style="font-family:sans-serif;padding:24px">Đang mở cổng thanh toán PayOS…</p>');
+    } catch { /* ignore */ }
     setLoading(true);
     try {
       const res = await topUp(numAmount);
@@ -136,7 +142,11 @@ function OrderTopUpModal({
         setPaymentUrl(res.paymentUrl);
         setStatus('waiting');
         // Open PayOS checkout in new tab so user never loses order state
-        window.open(res.paymentUrl, '_blank');
+        if (payTab && !payTab.closed) {
+          payTab.location.href = res.paymentUrl;
+        } else {
+          window.open(res.paymentUrl, '_blank');
+        }
 
         // Start polling wallet balance every 2.5s
         if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
@@ -159,7 +169,8 @@ function OrderTopUpModal({
         throw new Error('No payment URL returned');
       }
     } catch (err: any) {
-      toast.error(err?.response?.data?.message ?? (lang === 'vi' ? 'Không thể khởi tạo cổng nạp tiền.' : 'Could not initiate top-up.'));
+      try { payTab?.close(); } catch { /* ignore */ }
+      toast.error(topUpErrorMessage(err, lang === 'vi'));
     } finally {
       setLoading(false);
     }
