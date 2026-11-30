@@ -7,7 +7,7 @@ import {
   ExternalLink, Info, Check, AlertCircle
 } from 'lucide-react';
 import { formatCurrency } from '../../data/mockData';
-import { getWallet, topUp, confirmPayos, withdraw, type TransactionResponse } from '../../services/walletService';
+import { getWallet, topUp, confirmPayos, withdraw, type TransactionResponse, topUpErrorMessage } from '../../services/walletService';
 import { useAuth } from '../../context/AuthContext';
 import { getMe, type UserProfile } from '../../services/userService';
 import { Button } from '../../components/ui/button';
@@ -40,7 +40,7 @@ function AddFundsModal({ onClose, onSuccess }: { onClose: () => void; onSuccess?
       const { paymentUrl } = await topUp(num);
       window.location.href = paymentUrl;
     } catch (err: any) {
-      toast.error(err?.response?.data?.message ?? 'Không thể khởi tạo cổng thanh toán PayOS.');
+      toast.error(topUpErrorMessage(err, true));
       setLoading(false);
     }
   };

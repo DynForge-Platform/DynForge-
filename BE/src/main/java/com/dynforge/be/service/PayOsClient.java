@@ -4,12 +4,14 @@ import com.dynforge.be.exception.BadRequestException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -32,7 +34,11 @@ public class PayOsClient {
             @Value("${payos.api-key}") String apiKey,
             @Value("${payos.checksum-key}") String checksumKey
     ) {
-        this.restClient = RestClient.create(baseUrl);
+        // Never let a slow/unreachable PayOS hang the request (the web app would spin forever).
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
+        requestFactory.setReadTimeout(Duration.ofSeconds(15));
+        this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(requestFactory).build();
         this.clientId = clientId;
         this.apiKey = apiKey;
         this.checksumKey = checksumKey;
