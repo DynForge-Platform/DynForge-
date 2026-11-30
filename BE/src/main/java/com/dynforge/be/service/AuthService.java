@@ -145,6 +145,9 @@ public class AuthService {
         user = userRepository.save(user);
         registrationTokenRepository.deleteByEmail(email);
 
+        boolean registeredAsMentor = user.getRoles() != null && user.getRoles().contains(Role.MENTOR);
+        mailService.sendWelcomeEmail(user.getEmail(), user.getFullName(), registeredAsMentor);
+
         return buildAuthResponse(user);
     }
 
@@ -220,6 +223,7 @@ public class AuthService {
         }
         if (user.getId() == null) {
             user = userRepository.save(user);
+            mailService.sendWelcomeEmail(user.getEmail(), user.getFullName(), false);
         } else if ((user.getAvatarUrl() == null || user.getAvatarUrl().isBlank()) && google.avatarUrl() != null) {
             user.setAvatarUrl(google.avatarUrl());
             user = userRepository.save(user);

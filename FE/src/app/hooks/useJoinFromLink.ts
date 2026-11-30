@@ -24,6 +24,10 @@ export function useJoinFromLink(onJoin: (booking: BookingResponse) => void) {
     getBookingById(joinId)
       .then((b) => {
         if (cancelled) return;
+        if (b.status === 'ESCROW_HELD') {
+          toast.info(vi ? 'Vui lòng chấp nhận lịch học trước khi vào phòng học trực tuyến.' : 'Please accept the booking before joining the meeting room.');
+          return;
+        }
         if (NOT_JOINABLE.includes(b.status)) {
           toast.error(vi ? 'Buổi học này không còn hiệu lực để vào phòng.' : 'This session can no longer be joined.');
           return;

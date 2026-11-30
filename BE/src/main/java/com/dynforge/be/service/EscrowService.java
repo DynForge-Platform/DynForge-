@@ -711,7 +711,8 @@ public class EscrowService {
                         formatStr,
                         booking.getStartAt(),
                         booking.getDurationMin(),
-                        booking.getPrice()
+                        booking.getPrice(),
+                        booking.getCommissionRate()
                 );
             }
         } catch (Exception e) {

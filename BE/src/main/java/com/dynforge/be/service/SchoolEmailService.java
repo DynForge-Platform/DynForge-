@@ -96,7 +96,7 @@ public class SchoolEmailService {
                 .createdAt(Instant.now())
                 .build());
 
-        mailService.sendOtpEmail(email, rawOtp, otpExpirationMs / 60_000);
+        mailService.sendSchoolVerificationOtpEmail(email, rawOtp, otpExpirationMs / 60_000, university.getName());
     }
 
     public void confirmVerification(User user, String inputOtp) {

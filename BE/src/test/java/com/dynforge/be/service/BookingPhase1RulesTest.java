@@ -154,7 +154,7 @@ class BookingPhase1RulesTest {
         bookingService.cancel(mentee, booking.getId());
 
         verify(escrowService).refundEscrowWithPenalty(eq(booking), eq(0.70), anyString());
-        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any());
+        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any(), eq(true));
     }
 
     @Test
@@ -171,7 +171,7 @@ class BookingPhase1RulesTest {
         bookingService.cancel(mentee, booking.getId());
 
         verify(escrowService).refundEscrowWithPenalty(eq(booking), eq(1.0), anyString());
-        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any());
+        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any(), eq(true));
     }
 
     @Test
@@ -300,7 +300,7 @@ class BookingPhase1RulesTest {
         bookingService.cancel(mentee, booking.getId());
 
         verify(escrowService).refundEscrowWithPenalty(eq(booking), eq(1.0), anyString());
-        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any());
+        verify(mailService).sendCancellationNotification(eq(mentor.getEmail()), any(), any(), any(), any(), any(), eq(true));
     }
 
     @Test

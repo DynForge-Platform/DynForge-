@@ -344,13 +344,17 @@ public class BookingService {
 
                 User mentee = userRepository.findById(booking.getMenteeId().toHexString()).orElse(null);
                 if (mentee != null) {
+                    String formattedPrice = java.text.NumberFormat
+                            .getInstance(java.util.Locale.forLanguageTag("vi-VN"))
+                            .format(booking.getPrice()) + " ₫";
                     mailService.sendCancellationNotification(
                             mentee.getEmail(),
                             mentee.getFullName(),
                             user.getFullName(),
                             booking.getId(),
                             booking.getCourseCode(),
-                            "Mentor đã hủy buổi học. Toàn bộ 100% học phí (" + booking.getPrice() + " VNĐ) đã được hoàn lại vào ví của bạn."
+                            "Mentor đã hủy buổi học. Toàn bộ 100% học phí (" + formattedPrice + ") đã được hoàn lại vào ví của bạn.",
+                            false
                     );
                 }
                 return resp;
@@ -376,7 +380,8 @@ public class BookingService {
                                 user.getFullName(),
                                 booking.getId(),
                                 booking.getCourseCode(),
-                                "Học viên đã hủy yêu cầu đặt lịch học khi chưa được chấp nhận (hoàn tiền 100% cho học viên)."
+                                "Học viên đã hủy yêu cầu đặt lịch học khi chưa được chấp nhận (hoàn tiền 100% cho học viên).",
+                                true
                         );
                     }
                     return resp;
@@ -397,7 +402,8 @@ public class BookingService {
                                 user.getFullName(),
                                 booking.getId(),
                                 booking.getCourseCode(),
-                                "Học viên đã hủy lịch học trước 24h (hoàn tiền 100% cho học viên)."
+                                "Học viên đã hủy lịch học trước 24h (hoàn tiền 100% cho học viên).",
+                                true
                         );
                     }
                     return resp;
@@ -414,7 +420,8 @@ public class BookingService {
                                 user.getFullName(),
                                 booking.getId(),
                                 booking.getCourseCode(),
-                                "Học viên đã hủy lịch học trong vòng 12h - 24h. Bạn nhận được phí bồi thường 30% (sau khi trừ 15% hoa hồng sàn) vào ví."
+                                "Học viên đã hủy lịch học trong vòng 12h - 24h. Bạn nhận được phí bồi thường 30% (sau khi trừ 15% hoa hồng sàn) vào ví.",
+                                true
                         );
                     }
                     return resp;

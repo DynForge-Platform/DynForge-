@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router';
 import { Video, CheckCircle2, Eye, AlertTriangle, Loader2, Check, X } from 'lucide-react';
 import { formatCurrency } from '../../data/mockData';
 import { useAuth } from '../../context/AuthContext';
@@ -48,7 +49,29 @@ export function TeacherSessions() {
   const { lang } = useLanguage();
   const vi = lang === 'vi';
   const tabLabel = (t: string) => (vi ? TAB_LABELS_VI[t] ?? t : t);
-  const [tab, setTab] = useState('All');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialParamTab = searchParams.get('tab');
+  const [tab, setTab] = useState(
+    initialParamTab && tabs.includes(initialParamTab) ? initialParamTab : 'All'
+  );
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab && tabs.includes(paramTab)) {
+      setTab(paramTab);
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (nextTab: string) => {
+    setTab(nextTab);
+    const next = new URLSearchParams(searchParams);
+    if (nextTab === 'All') {
+      next.delete('tab');
+    } else {
+      next.set('tab', nextTab);
+    }
+    setSearchParams(next, { replace: true });
+  };
   const [bookings, setBookings] = useState<BookingResponse[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -182,7 +205,7 @@ export function TeacherSessions() {
       </div>
 
       <Card className="border-border p-5">
-        <Tabs value={tab} onValueChange={setTab} className="mb-4">
+        <Tabs value={tab} onValueChange={handleTabChange} className="mb-4">
           <TabsList className="flex-wrap">
             {tabs.map((t) => (
               <TabsTrigger key={t} value={t} className="relative">

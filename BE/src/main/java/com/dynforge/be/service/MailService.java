@@ -17,13 +17,58 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * Sends transactional email via SMTP (Brevo / Gmail App Password). When spring.mail.username
- * is left blank the service falls back to logging the content — same dev behaviour as before,
- * so the app keeps working without a mail account.
+ * Sends transactional emails via SMTP (Brevo / Gmail App Password) using the
+ * unified 620px DynForge dark-navy email layout with semantic accent tokens.
+ * When spring.mail.username is left blank, falls back to logging only.
  */
 @Slf4j
 @Service
 public class MailService {
+
+    private static final String DEFAULT_PORTAL_SUBTITLE = "Peer-to-Peer Academic Mentorship Platform";
+    private static final String MENTOR_PORTAL_SUBTITLE = "Cổng Quản Lý Giảng Viên & Cố Vấn Học Thuật";
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final Locale VI_LOCALE = Locale.forLanguageTag("vi-VN");
+
+    private enum EmailAccent {
+        CYAN(
+                "#06b6d4", "#38bdf8", "#67e8f9", "#083344", "#0284c7",
+                "linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)", "#ffffff", "#081b38"
+        ),
+        EMERALD(
+                "#10b981", "#34d399", "#6ee7b7", "#064e3b", "#059669",
+                "linear-gradient(135deg, #10b981 0%, #059669 100%)", "#ffffff", "#062620"
+        ),
+        AMBER(
+                "#f59e0b", "#fbbf24", "#fde68a", "#451a03", "#d97706",
+                "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)", "#020b18", "#271707"
+        ),
+        ROSE(
+                "#ef4444", "#f87171", "#fecaca", "#450a0a", "#dc2626",
+                "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)", "#ffffff", "#280b10"
+        );
+
+        final String hex;
+        final String soft;
+        final String light;
+        final String badgeBg;
+        final String badgeBorder;
+        final String btnGradient;
+        final String btnText;
+        final String tintBg;
+
+        EmailAccent(String hex, String soft, String light, String badgeBg, String badgeBorder,
+                    String btnGradient, String btnText, String tintBg) {
+            this.hex = hex;
+            this.soft = soft;
+            this.light = light;
+            this.badgeBg = badgeBg;
+            this.badgeBorder = badgeBorder;
+            this.btnGradient = btnGradient;
+            this.btnText = btnText;
+            this.tintBg = tintBg;
+        }
+    }
 
     private final JavaMailSender mailSender;
     private final String username;
@@ -43,95 +88,394 @@ public class MailService {
         this.frontendBaseUrl = frontendBaseUrl;
     }
 
+    public boolean isConfigured() {
+        return username != null && !username.isBlank();
+    }
+
+    private String frontendUrl(String path) {
+        String base = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
+                ? frontendBaseUrl.trim()
+                : "http://localhost:5173";
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        if (path == null || path.isBlank()) {
+            return base;
+        }
+        String cleanPath = path.startsWith("/") ? path : "/" + path;
+        return base + cleanPath;
+    }
+
     /**
      * Link that opens the meeting room inside the DynForge web app (not meet.jit.si directly),
      * so the session can be recorded and the recording reaches the admin recordings page.
      */
     private String joinRoomUrl(String dashboardPath, String bookingId) {
-        String base = (frontendBaseUrl != null && !frontendBaseUrl.isBlank()) ? frontendBaseUrl : "http://localhost:5173";
-        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        return base + dashboardPath + "?join=" + bookingId;
+        return frontendUrl(dashboardPath) + "?join=" + bookingId;
     }
 
-    public boolean isConfigured() {
-        return username != null && !username.isBlank();
+    private String formatVnd(long amount) {
+        return NumberFormat.getInstance(VI_LOCALE).format(amount) + " ₫";
     }
 
-    /** Sends the password-reset OTP. Falls back to logging when SMTP is not configured. */
+    private String escapeHtml(String input) {
+        if (input == null) return "";
+        return input
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private String detailRow(String label, String valueHtml, boolean isLast) {
+        String border = isLast ? "" : "border-bottom:1px solid #1e293b;";
+        return "<tr>"
+                + "<td style=\"padding:9px 8px 9px 0;color:#94a3b8;font-size:13px;width:40%;vertical-align:top;" + border + "\">"
+                + escapeHtml(label)
+                + "</td>"
+                + "<td style=\"padding:9px 0;color:#ffffff;font-size:13px;font-weight:600;vertical-align:top;" + border + "\">"
+                + valueHtml
+                + "</td>"
+                + "</tr>";
+    }
+
+    private String otpSpotlightBlock(String label, String otp, String validityText, String footerHintHtml) {
+        return """
+                <div style="background-color:#081b38;background-image:linear-gradient(180deg,#081b38 0%,#081b38 100%);border:1.5px solid #06b6d4;border-radius:16px;padding:24px 18px;text-align:center;margin-bottom:18px;">
+                  <div style="font-size:12px;font-weight:700;color:#67e8f9;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:12px;">{{OTP_LABEL}}</div>
+                  <div style="display:inline-block;background-color:#020b18;border:1px solid #0284c7;border-radius:12px;padding:14px 26px;font-size:32px;font-weight:900;letter-spacing:10px;color:#38bdf8;font-family:'Courier New',monospace;">{{OTP_CODE}}</div>
+                  <p style="margin:14px 0 0;font-size:13px;color:#cbd5e1;">{{VALIDITY_TEXT}}</p>
+                </div>
+                <div style="background-color:#0b152d;border:1px solid #1e293b;border-radius:12px;padding:14px 16px;font-size:12px;color:#94a3b8;line-height:1.6;">
+                  {{HINT_HTML}}
+                </div>
+                """
+                .replace("{{OTP_LABEL}}", escapeHtml(label))
+                .replace("{{OTP_CODE}}", escapeHtml(otp))
+                .replace("{{VALIDITY_TEXT}}", validityText)
+                .replace("{{HINT_HTML}}", footerHintHtml);
+    }
+
+    private String buildUnifiedEmailLayout(
+            EmailAccent accent,
+            String portalSubtitle,
+            String preheader,
+            String badgeText,
+            String title,
+            String introHtml,
+            String bodyHtml,
+            String ctaText,
+            String ctaUrl,
+            String secondaryText,
+            String secondaryUrl
+    ) {
+        String subtitle = (portalSubtitle != null && !portalSubtitle.isBlank())
+                ? portalSubtitle
+                : DEFAULT_PORTAL_SUBTITLE;
+
+        String ctaBlock = "";
+        if (ctaText != null && !ctaText.isBlank() && ctaUrl != null && !ctaUrl.isBlank()) {
+            String secondaryBlock = "";
+            if (secondaryText != null && !secondaryText.isBlank() && secondaryUrl != null && !secondaryUrl.isBlank()) {
+                secondaryBlock = "<div style=\"margin-top:14px;\"><a href=\"" + escapeHtml(secondaryUrl)
+                        + "\" target=\"_blank\" style=\"color:" + accent.soft
+                        + ";font-size:13px;font-weight:600;text-decoration:underline;\">"
+                        + escapeHtml(secondaryText) + "</a></div>";
+            }
+            ctaBlock = "<div style=\"text-align:center;margin:28px 0 8px;\">"
+                    + "<a href=\"" + escapeHtml(ctaUrl)
+                    + "\" target=\"_blank\" style=\"display:inline-block;background:" + accent.btnGradient
+                    + ";color:" + accent.btnText
+                    + ";font-size:15px;font-weight:800;text-decoration:none;padding:14px 30px;border-radius:12px;letter-spacing:0.3px;\">"
+                    + escapeHtml(ctaText)
+                    + "</a>"
+                    + secondaryBlock
+                    + "</div>";
+        }
+
+        return """
+                <!DOCTYPE html>
+                <html lang="vi">
+                <head>
+                  <meta charset="UTF-8" />
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                  <meta name="color-scheme" content="light only" />
+                  <meta name="supported-color-schemes" content="light only" />
+                  <title>{{TITLE}}</title>
+                  <style>
+                    :root { color-scheme: light only; supported-color-schemes: light only; }
+                    body, table, td, div, p, span, h1, h2 { -webkit-font-smoothing: antialiased; }
+                  </style>
+                </head>
+                <body style="margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg,#020b18 0%,#020b18 100%);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;width:100% !important;">
+                  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">{{PREHEADER}}</div>
+                  <table width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#020b18" style="width:100%;margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg,#020b18 0%,#020b18 100%);border-collapse:collapse;">
+                    <tr>
+                      <td align="center" bgcolor="#020b18" style="padding:0;margin:0;background-color:#020b18;background-image:linear-gradient(180deg,#020b18 0%,#020b18 100%);">
+                        <!-- Unified Brand Header -->
+                        <div style="width:100%;background-color:#07152d;background-image:linear-gradient(180deg,#07152d 0%,#020b18 100%);border-bottom:2px solid {{ACCENT_HEX}};padding:26px 20px 22px;text-align:center;box-sizing:border-box;">
+                          <div style="color:#ffffff;font-size:24px;font-weight:900;letter-spacing:1.2px;text-transform:uppercase;margin:0 0 4px;">
+                            DYN<span style="color:{{ACCENT_HEX}};">FORGE</span>
+                          </div>
+                          <div style="color:{{ACCENT_LIGHT}};font-size:11px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase;">
+                            {{SUBTITLE}}
+                          </div>
+                        </div>
+
+                        <!-- Centered 620px Body Container -->
+                        <div style="width:100%;max-width:620px;margin:0 auto;padding:28px 18px 32px;text-align:left;box-sizing:border-box;background-color:#020b18;background-image:linear-gradient(180deg,#020b18 0%,#020b18 100%);">
+                          <div style="text-align:center;margin-bottom:24px;">
+                            <span style="display:inline-block;background-color:{{BADGE_BG}};background-image:linear-gradient(180deg,{{BADGE_BG}} 0%,{{BADGE_BG}} 100%);color:{{ACCENT_LIGHT}};border:1px solid {{BADGE_BORDER}};border-radius:999px;padding:6px 16px;font-size:12px;font-weight:700;letter-spacing:0.4px;margin-bottom:14px;">
+                              {{BADGE_TEXT}}
+                            </span>
+                            <h1 style="color:#ffffff;margin:0 0 8px;font-size:22px;font-weight:800;line-height:1.3;">
+                              {{TITLE}}
+                            </h1>
+                            <p style="color:#94a3b8;margin:0 auto;font-size:14px;line-height:1.6;max-width:520px;">
+                              {{INTRO_HTML}}
+                            </p>
+                          </div>
+
+                          {{BODY_HTML}}
+                          {{CTA_BLOCK}}
+                        </div>
+
+                        <!-- Unified Footer -->
+                        <div style="width:100%;background-color:#010712;background-image:linear-gradient(180deg,#010712 0%,#010712 100%);border-top:1px solid #1e293b;padding:24px 18px;text-align:center;box-sizing:border-box;">
+                          <p style="margin:0 0 5px;font-size:13px;font-weight:700;color:#94a3b8;">
+                            DynForge Platform — Build People. Forge Futures.
+                          </p>
+                          <p style="margin:0 0 6px;font-size:12px;color:#64748b;line-height:1.5;">
+                            Email tự động gửi từ hệ thống DynForge. Vui lòng không trả lời trực tiếp thư này.
+                          </p>
+                          <p style="margin:0;font-size:12px;color:#475569;">
+                            © 2026 DynForge. Mọi quyền được bảo lưu.
+                          </p>
+                        </div>
+                      </td>
+                    </tr>
+                  </table>
+                </body>
+                </html>
+                """
+                .replace("{{TITLE}}", escapeHtml(title))
+                .replace("{{PREHEADER}}", escapeHtml(preheader != null ? preheader : ""))
+                .replace("{{ACCENT_HEX}}", accent.hex)
+                .replace("{{ACCENT_LIGHT}}", accent.light)
+                .replace("{{SUBTITLE}}", escapeHtml(subtitle))
+                .replace("{{BADGE_BG}}", accent.badgeBg)
+                .replace("{{BADGE_BORDER}}", accent.badgeBorder)
+                .replace("{{BADGE_TEXT}}", escapeHtml(badgeText))
+                .replace("{{INTRO_HTML}}", introHtml)
+                .replace("{{BODY_HTML}}", bodyHtml)
+                .replace("{{CTA_BLOCK}}", ctaBlock);
+    }
+
+    private String formatVnDate(Instant startAt) {
+        ZonedDateTime startVn = startAt.atZone(VN_ZONE);
+        DateTimeFormatter dateFormatter = DateTimeFormatter.ofPattern("EEEE, 'ngày' dd/MM/yyyy", VI_LOCALE);
+        String rawDate = startVn.format(dateFormatter);
+        if (rawDate != null && !rawDate.isEmpty()) {
+            return Character.toUpperCase(rawDate.charAt(0)) + rawDate.substring(1);
+        }
+        return rawDate != null ? rawDate : "";
+    }
+
+    private String formatVnTimeRange(Instant startAt, int durationMin) {
+        ZonedDateTime startVn = startAt.atZone(VN_ZONE);
+        ZonedDateTime endVn = startAt.plus(Duration.ofMinutes(durationMin)).atZone(VN_ZONE);
+        DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm", VI_LOCALE);
+        return startVn.format(timeFormatter) + " - " + endVn.format(timeFormatter);
+    }
+
+    private String formatVnDateTimeRange(Instant startAt, int durationMin) {
+        return formatVnDate(startAt) + " | " + formatVnTimeRange(startAt, durationMin) + " (GMT+7)";
+    }
+
+    // ── 1. OTP Emails (Password Reset, Registration, School Email Verification) ──
+
+    /** Sends the password-reset OTP asynchronously. */
+    @Async
     public void sendOtpEmail(String to, String otp, long validMinutes) {
+        if (to == null || to.isBlank()) return;
         if (!isConfigured()) {
             log.info("[OTP] Password reset code for {} is: {} (mail not configured — logged only)", to, otp);
             return;
         }
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;\
-                border:1px solid #e5e7eb;border-radius:12px">
-                  <h2 style="color:#1e3acc;margin:0 0 8px">DynForge</h2>
-                  <p>Xin chào,</p>
-                  <p>Mã xác thực (OTP) để đặt lại mật khẩu của bạn là:</p>
-                  <p style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;\
-                color:#1e3acc;margin:16px 0">%s</p>
-                  <p>Mã có hiệu lực trong <b>%d phút</b>. Nếu bạn không yêu cầu đặt lại mật khẩu,
-                  hãy bỏ qua email này.</p>
-                  <p style="color:#6b7280;font-size:12px;margin-top:24px">DynForge — Nền tảng kết nối
-                  mentor học thuật.</p>
-                </div>
-                """.formatted(otp, validMinutes);
-
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
-            String sender = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail : username;
-            helper.setFrom(sender, senderName);
-            helper.setTo(to);
-            helper.setSubject("DynForge - Mã OTP đặt lại mật khẩu: " + otp);
-            helper.setText(html, true);
-            mailSender.send(message);
-            log.info("OTP email sent to {} from {}", to, sender);
-        } catch (Exception e) {
-            log.error("Failed to send OTP email to {}: {}", to, e.getMessage());
-        }
+        String body = otpSpotlightBlock(
+                "MÃ OTP ĐẶT LẠI MẬT KHẨU",
+                otp,
+                "Mã có hiệu lực trong <strong style=\"color:#ffffff;\">" + validMinutes + " phút</strong>.",
+                "🛡️ Nếu bạn không thực hiện yêu cầu đặt lại mật khẩu, hãy bỏ qua email này — mật khẩu hiện tại của bạn vẫn an toàn."
+        );
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.CYAN,
+                DEFAULT_PORTAL_SUBTITLE,
+                "Sử dụng mã " + otp + " trong vòng " + validMinutes + " phút để đặt lại mật khẩu DynForge.",
+                "🔑 KHÔI PHỤC MẬT KHẨU",
+                "Yêu Cầu Đặt Lại Mật Khẩu",
+                "Hệ thống vừa nhận được yêu cầu đặt lại mật khẩu cho tài khoản <strong style=\"color:#ffffff;\">DynForge</strong> của bạn. Nhập mã xác thực bên dưới để tiếp tục.",
+                body,
+                null, null, null, null
+        );
+        sendEmailDirect(to, "[DynForge] Mã OTP đặt lại mật khẩu: " + otp, html);
     }
 
-    /** Sends the registration OTP to verify that the user's email actually exists. */
+    /** Sends the registration OTP asynchronously to verify that the user's email actually exists. */
+    @Async
     public void sendRegistrationOtpEmail(String to, String otp, long validMinutes) {
+        if (to == null || to.isBlank()) return;
         if (!isConfigured()) {
             log.info("[OTP] Registration verification code for {} is: {} (mail not configured — logged only)", to, otp);
             return;
         }
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;\
-                border:1px solid #e5e7eb;border-radius:12px;background-color:#ffffff;color:#1e293b">
-                  <h2 style="color:#06b6d4;margin:0 0 8px">DynForge</h2>
-                  <p>Xin chào,</p>
-                  <p>Cảm ơn bạn đã đăng ký tài khoản tại <b>DynForge</b>. Mã xác thực (OTP) để hoàn tất đăng ký của bạn là:</p>
-                  <p style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;\
-                color:#06b6d4;margin:16px 0;background:#f0fdfa;padding:12px;border-radius:8px">%s</p>
-                  <p>Mã có hiệu lực trong <b>%d phút</b>. Vui lòng không chia sẻ mã này cho bất kỳ ai.</p>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge — Nền tảng kết nối mentor học thuật đại học.</p>
-                </div>
-                """.formatted(otp, validMinutes);
-
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
-            String sender = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail : username;
-            helper.setFrom(sender, senderName);
-            helper.setTo(to);
-            helper.setSubject("DynForge - Mã xác thực tạo tài khoản: " + otp);
-            helper.setText(html, true);
-            mailSender.send(message);
-            log.info("Registration OTP email sent to {} from {}", to, sender);
-        } catch (Exception e) {
-            log.error("Failed to send registration OTP email to {}: {}", to, e.getMessage());
-        }
+        String body = otpSpotlightBlock(
+                "MÃ XÁC THỰC CỦA BẠN",
+                otp,
+                "Mã có hiệu lực trong <strong style=\"color:#ffffff;\">" + validMinutes + " phút</strong>.",
+                "🛡️ <strong style=\"color:#e2e8f0;\">Lưu ý bảo mật:</strong> Tuyệt đối không chia sẻ mã OTP này cho bất kỳ ai. DynForge không bao giờ yêu cầu mã OTP qua tin nhắn hay điện thoại."
+        );
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.CYAN,
+                DEFAULT_PORTAL_SUBTITLE,
+                "Nhập mã " + otp + " trong vòng " + validMinutes + " phút để kích hoạt tài khoản DynForge của bạn.",
+                "🔐 XÁC THỰC ĐĂNG KÝ TÀI KHOẢN",
+                "Mã OTP Kích Hoạt Tài Khoản",
+                "Xin chào, cảm ơn bạn đã đăng ký tham gia <strong style=\"color:#ffffff;\">DynForge</strong>. Hãy nhập mã xác thực 6 chữ số bên dưới để hoàn tất tạo tài khoản.",
+                body,
+                null, null, null, null
+        );
+        sendEmailDirect(to, "[DynForge] Mã xác thực tạo tài khoản: " + otp, html);
     }
 
+    /** Sends the university email verification OTP asynchronously (separate from password-reset OTP). */
+    @Async
+    public void sendSchoolVerificationOtpEmail(String to, String otp, long validMinutes, String universityName) {
+        if (to == null || to.isBlank()) return;
+        if (!isConfigured()) {
+            log.info("[OTP] School verification code for {} ({}) is: {} (mail not configured — logged only)",
+                    to, universityName, otp);
+            return;
+        }
+        String uniSegment = (universityName != null && !universityName.isBlank())
+                ? " thuộc <strong style=\"color:#ffffff;\">" + escapeHtml(universityName.trim()) + "</strong>"
+                : "";
+        String introHtml = "Bạn đang liên kết email trường <strong style=\"color:#38bdf8;\">"
+                + escapeHtml(to.trim()) + "</strong> với tài khoản DynForge" + uniSegment + ".";
+
+        String body = otpSpotlightBlock(
+                "MÃ XÁC MINH EMAIL TRƯỜNG",
+                otp,
+                "Mã có hiệu lực trong <strong style=\"color:#ffffff;\">" + validMinutes + " phút</strong> (tối đa 5 lần nhập sai).",
+                "✓ Sau khi xác minh, hồ sơ của bạn sẽ hiển thị huy hiệu sinh viên đã xác thực và rút ngắn quy trình xét duyệt Mentor."
+        );
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.CYAN,
+                DEFAULT_PORTAL_SUBTITLE,
+                "Nhập mã " + otp + " để xác minh email trường đại học trên DynForge.",
+                "🎓 XÁC MINH EMAIL TRƯỜNG ĐẠI HỌC",
+                "Xác Thực Email Sinh Viên",
+                introHtml,
+                body,
+                null, null, null, null
+        );
+        sendEmailDirect(to, "[DynForge] Mã xác minh email sinh viên: " + otp, html);
+    }
+
+    // ── 2. Welcome Email (OTP Activation & First-Time Google Sign-In) ──────────
+
     /**
-     * Sends an automated email to the mentee when booking and payment into escrow succeed.
-     * Contains full detailed time schedule (Vietnam Time - GMT+7), course info, mentor name,
-     * and classroom entry link.
+     * Sends an automated welcome email asynchronously after a new user account is activated
+     * (via email OTP registration or first-time Google Sign-In).
      */
+    @Async
+    public void sendWelcomeEmail(String toEmail, String fullName, boolean registeredAsMentor) {
+        if (toEmail == null || toEmail.isBlank()) return;
+
+        if (!isConfigured()) {
+            log.info("[Welcome Email] (Mail not configured) Welcome email for {} (mentorApplicant={})",
+                    toEmail, registeredAsMentor);
+            return;
+        }
+
+        String trimmedName = (fullName != null && !fullName.isBlank()) ? fullName.trim() : null;
+        String greeting = trimmedName != null ? escapeHtml(trimmedName) : "Bạn";
+
+        String subject = trimmedName != null
+                ? "[DynForge] Chào mừng " + trimmedName + " đến với DynForge!"
+                : "[DynForge] Chào mừng bạn đến với nền tảng học thuật DynForge!";
+
+        String html;
+        if (registeredAsMentor) {
+            String body = """
+                    <div style="background-color:#062620;background-image:linear-gradient(180deg,#062620 0%,#062620 100%);border:1px solid #10b981;border-radius:16px;padding:20px 22px;margin-bottom:8px;">
+                      <div style="font-size:12px;font-weight:800;color:#6ee7b7;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:12px;">LỘ TRÌNH MỞ KHÓA CỔNG MENTOR</div>
+                      <ol style="margin:0;padding-left:18px;color:#d1fae5;font-size:13px;line-height:1.8;">
+                        <li>Cập nhật chuyên ngành, tiểu sử và danh sách các môn học bạn muốn hướng dẫn.</li>
+                        <li>Tải lên minh chứng học thuật (bảng điểm / thẻ sinh viên) tại trang Xác minh.</li>
+                        <li>Sau khi Ban Quản Trị phê duyệt, hệ thống tự động mở khóa Lịch rảnh và Thu nhập.</li>
+                      </ol>
+                    </div>
+                    """;
+            html = buildUnifiedEmailLayout(
+                    EmailAccent.EMERALD,
+                    MENTOR_PORTAL_SUBTITLE,
+                    "Hoàn tất hồ sơ minh chứng chuyên môn để mở khóa Bảng điều khiển Mentor.",
+                    "🎓 TÀI KHOẢN MENTOR ĐÃ KÍCH HOẠT",
+                    "Chào Mừng Gia Nhập Đội Ngũ Mentor!",
+                    "Xin chào <strong style=\"color:#ffffff;\">" + greeting + "</strong>, tài khoản của bạn trên nền tảng DynForge đã sẵn sàng. Hãy hoàn tất bước xác minh học thuật để mở khóa toàn bộ Bảng điều khiển giảng dạy.",
+                    body,
+                    "📋 Hoàn Tất Hồ Sơ Xác Minh Mentor",
+                    frontendUrl("/mentor/verification"),
+                    null, null
+            );
+        } else {
+            String body = """
+                    <div style="background-color:#081b38;background-image:linear-gradient(180deg,#081b38 0%,#081b38 100%);border:1px solid #06b6d4;border-radius:16px;padding:20px 22px;margin-bottom:8px;">
+                      <div style="font-size:12px;font-weight:800;color:#67e8f9;text-transform:uppercase;letter-spacing:1.2px;margin-bottom:14px;">3 BƯỚC BẮT ĐẦU NHANH</div>
+                      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                        <tr>
+                          <td style="padding:8px 10px 8px 0;vertical-align:top;width:28px;font-size:16px;">🔍</td>
+                          <td style="padding:8px 0;border-bottom:1px solid #1e293b;font-size:13px;line-height:1.5;color:#cbd5e1;">
+                            <strong style="color:#ffffff;">Tìm đúng Mentor theo trường &amp; môn học:</strong> Lọc theo mã môn, đánh giá và khung giờ rảnh thực tế.
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:8px 10px 8px 0;vertical-align:top;width:28px;font-size:16px;">🛡️</td>
+                          <td style="padding:8px 0;border-bottom:1px solid #1e293b;font-size:13px;line-height:1.5;color:#cbd5e1;">
+                            <strong style="color:#ffffff;">Đặt lịch bảo vệ bằng Ký quỹ Escrow:</strong> Học phí chỉ giải ngân cho Mentor khi buổi học diễn ra trọn vẹn.
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:8px 10px 8px 0;vertical-align:top;width:28px;font-size:16px;">💳</td>
+                          <td style="padding:8px 0;font-size:13px;line-height:1.5;color:#cbd5e1;">
+                            <strong style="color:#ffffff;">Nạp ví PayOS VietQR 24/7:</strong> Tự động cập nhật số dư và quản lý toàn bộ buổi học trên Dashboard.
+                          </td>
+                        </tr>
+                      </table>
+                    </div>
+                    """;
+            html = buildUnifiedEmailLayout(
+                    EmailAccent.CYAN,
+                    DEFAULT_PORTAL_SUBTITLE,
+                    "Tài khoản đã sẵn sàng — khám phá Mentor đã xác minh và đặt lịch bảo vệ Escrow.",
+                    "✨ CHÀO MỪNG THÀNH VIÊN MỚI",
+                    "Chào Mừng Bạn Đến Với DynForge!",
+                    "Xin chào <strong style=\"color:#ffffff;\">" + greeting + "</strong>, cảm ơn bạn đã đăng ký tài khoản tại <strong style=\"color:#ffffff;\">DynForge</strong> — nền tảng kết nối mentor học thuật theo trường đại học.",
+                    body,
+                    "🚀 Khám Phá Mentor Ngay",
+                    frontendUrl("/mentors"),
+                    "Truy cập Bảng điều khiển học viên →",
+                    frontendUrl("/dashboard")
+            );
+        }
+
+        sendEmailDirect(toEmail, subject, html);
+    }
+
+    // ── 3. Booking Confirmation & Mentor New Booking Emails ────────────────────
+
     @Async
     public void sendBookingPaymentSuccessEmail(
             String menteeEmail,
@@ -151,30 +495,13 @@ public class MailService {
             return;
         }
 
-        // Format detailed time in Vietnam Zone (Asia/Ho_Chi_Minh - GMT+7)
-        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
-        ZonedDateTime startVn = startAt.atZone(vnZone);
-        ZonedDateTime endVn = startAt.plus(Duration.ofMinutes(durationMin)).atZone(vnZone);
-
-        DateTimeFormatter dateFormatter = DateTimeFormatter.ofPattern("EEEE, 'ngày' dd/MM/yyyy", Locale.forLanguageTag("vi-VN"));
-        DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("vi-VN"));
-
-        String rawDate = startVn.format(dateFormatter);
-        String dateStr = rawDate;
-        if (rawDate != null && !rawDate.isEmpty()) {
-            dateStr = Character.toUpperCase(rawDate.charAt(0)) + rawDate.substring(1);
-        }
-        String timeRangeStr = startVn.format(timeFormatter) + " - " + endVn.format(timeFormatter) + " (Giờ Việt Nam - GMT+7)";
-
-        NumberFormat currencyFormat = NumberFormat.getInstance(new Locale("vi", "VN"));
-        String formattedPrice = currencyFormat.format(price);
-
-        String meetingUrl = joinRoomUrl("/dashboard/sessions", bookingId);
-        String dashboardUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
-                ? frontendBaseUrl + "/dashboard/sessions"
-                : "http://localhost:5173/dashboard/sessions";
-
-        String greetingName = (menteeName != null && !menteeName.isBlank()) ? menteeName : "Bạn";
+        String dateStr = formatVnDate(startAt);
+        String timeRangeStr = formatVnTimeRange(startAt, durationMin);
+        String formattedPrice = formatVnd(price);
+        String greetingName = (menteeName != null && !menteeName.isBlank()) ? escapeHtml(menteeName.trim()) : "Bạn";
+        String safeCourse = escapeHtml(courseName != null && !courseName.isBlank() ? courseName : courseCode);
+        String safeMentor = escapeHtml(mentorName != null && !mentorName.isBlank() ? mentorName : "Mentor");
+        String safeFormat = escapeHtml(formatStr != null ? formatStr : "Trực tuyến");
 
         if (!isConfigured()) {
             log.info("[Booking Payment Email] (Mail not configured) Booking #{} confirmed for {}: Date={}, Time={}, Course={}, Mentor={}, Price={}",
@@ -182,269 +509,53 @@ public class MailService {
             return;
         }
 
-        String html = """
-                <!DOCTYPE html>
-                <html lang="vi">
-                <head>
-                  <meta charset="UTF-8">
-                  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                  <meta name="color-scheme" content="light only">
-                  <meta name="supported-color-schemes" content="light only">
-                  <title>Xác nhận đặt lịch học DynForge</title>
-                  <style>
-                    :root {
-                      color-scheme: light only;
-                      supported-color-schemes: light only;
-                    }
-                    body, table, td, div, p, span, h1, h2 {
-                      -webkit-font-smoothing: antialiased;
-                    }
-                  </style>
-                </head>
-                <body style="margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;width:100% !important;min-height:100vh;">
-                  
-                  <!-- Full-width outer wrapper with anti-inversion gradient -->
-                  <table width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#020b18" style="width:100%;margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);table-layout:fixed;">
-                    <tr>
-                      <td align="center" bgcolor="#020b18" style="padding:0;margin:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                        
-                        <!-- Top Full-Bleed Brand Header -->
-                        <div style="width:100%;background:linear-gradient(180deg, #07152d 0%, #020b18 100%);border-bottom:2px solid #06b6d4;padding:40px 20px 32px;text-align:center;box-sizing:border-box;">
-                          <h1 style="color:#ffffff;margin:0 0 6px;font-size:28px;font-weight:900;letter-spacing:1px;text-transform:uppercase;">
-                            Dyn<span style="color:#06b6d4;">Forge</span>
-                          </h1>
-                          <p style="color:#67e8f9;margin:0;font-size:12px;text-transform:uppercase;letter-spacing:2px;font-weight:700;">
-                            Peer-to-Peer Academic Mentorship Platform
-                          </p>
-                        </div>
+        String body = """
+                <div style="background-color:#081b38;background-image:linear-gradient(180deg,#081b38 0%,#081b38 100%);border:1.5px solid #06b6d4;border-radius:16px;padding:18px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#67e8f9;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">⏰ THỜI GIAN HỌC (GIỜ VIỆT NAM · GMT+7)</div>
+                  <div style="font-size:17px;font-weight:800;color:#ffffff;margin-bottom:8px;">{{DATE_STR}}</div>
+                  <span style="display:inline-block;background-color:#083344;border:1px solid #0284c7;color:#38bdf8;font-size:15px;font-weight:800;padding:6px 14px;border-radius:8px;">{{TIME_RANGE}} · {{DURATION}} phút</span>
+                </div>
 
-                        <!-- Main Content Container (Spacious Full-Page feel, max-width: 880px) with anti-inversion background -->
-                        <div style="width:100%;max-width:880px;margin:0 auto;padding:40px 24px;text-align:left;box-sizing:border-box;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                          
-                          <!-- Salutation & Status Badge -->
-                          <div style="text-align:center;margin-bottom:36px;">
-                            <div style="display:inline-block;background-color:#083344;background-image:linear-gradient(180deg, #083344 0%, #083344 100%);color:#38bdf8;padding:8px 20px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid #0284c7;letter-spacing:0.5px;margin-bottom:16px;">
-                              ✓ ĐẶT LỊCH & THANH TOÁN KÝ QUỸ THÀNH CÔNG
-                            </div>
-                            <h2 style="color:#ffffff;margin:0 0 10px;font-size:26px;font-weight:800;letter-spacing:-0.5px;">
-                              Thông Báo Xác Nhận Lịch Học
-                            </h2>
-                            <p style="color:#94a3b8;margin:0 auto;font-size:15px;line-height:1.6;max-width:640px;">
-                              Xin chào <strong style="color:#ffffff;">{{GREETING_NAME}}</strong>, lịch học của bạn đã được xác nhận thành công trên hệ thống DynForge. Khoản học phí đã được đưa vào Quỹ Ký Quỹ Escrow an toàn.
-                            </p>
-                          </div>
-
-                          <!-- 1. Highlight Spotlight: Detailed Session Time -->
-                          <div style="background-color:#081b38;background-image:linear-gradient(180deg, #081b38 0%, #081b38 100%);background:linear-gradient(180deg, #081b38 0%, #081b38 100%);border:2px solid #06b6d4;border-radius:20px;padding:32px;margin-bottom:30px;box-shadow:0 0 35px rgba(6,182,212,0.25);">
-                            <div style="font-size:12px;font-weight:800;color:#38bdf8;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              ⏰ THỜI GIAN HỌC CHI TIẾT (GIỜ VIỆT NAM - GMT+7)
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;">
-                              <tr>
-                                <td style="padding:10px 0;width:30%;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  📅 Ngày học:
-                                </td>
-                                <td style="padding:10px 0;color:#ffffff;font-size:18px;font-weight:800;vertical-align:middle;">
-                                  {{DATE_STR}}
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  🕐 Giờ học:
-                                </td>
-                                <td style="padding:10px 0;vertical-align:middle;">
-                                  <span style="display:inline-block;background-color:#083344;background-image:linear-gradient(180deg, #083344 0%, #083344 100%);color:#38bdf8;border:1px solid #0284c7;padding:8px 18px;border-radius:10px;font-size:18px;font-weight:800;letter-spacing:0.5px;">
-                                    {{TIME_RANGE_STR}}
-                                  </span>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  ⏳ Thời lượng:
-                                </td>
-                                <td style="padding:10px 0;color:#f8fafc;font-size:16px;font-weight:700;vertical-align:middle;">
-                                  {{DURATION_MIN}} phút ({{FORMAT_STR}})
-                                </td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 2. Session Info Table -->
-                          <div style="background-color:#0b152d;background-image:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);background:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);border:1px solid #1e293b;border-radius:20px;padding:28px 32px;margin-bottom:30px;">
-                            <div style="font-size:12px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              📋 THÔNG TIN BUỔI HỌC & GIẢNG VIÊN
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;font-size:15px;">
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;width:35%;border-bottom:1px solid #1e293b;">Môn học:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:700;border-bottom:1px solid #1e293b;">{{COURSE_NAME}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Mentor phụ trách:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:700;border-bottom:1px solid #1e293b;">{{MENTOR_NAME}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Hình thức học:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:600;border-bottom:1px solid #1e293b;">{{FORMAT_STR}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Học phí ký quỹ:</td>
-                                <td style="padding:10px 0;color:#10b981;font-weight:800;font-size:18px;border-bottom:1px solid #1e293b;">{{FORMATTED_PRICE}} VNĐ</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;">Mã lịch hẹn:</td>
-                                <td style="padding:10px 0;color:#38bdf8;font-family:monospace;font-size:14px;font-weight:700;">#{{BOOKING_ID}}</td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 3. Primary CTA Button -->
-                          <div style="text-align:center;margin:40px 0 36px;">
-                            <a href="{{MEETING_URL}}" target="_blank" style="display:inline-block;background:linear-gradient(135deg, #06b6d4 0%, #2563eb 100%);color:#ffffff;font-size:18px;font-weight:800;text-decoration:none;padding:18px 48px;border-radius:14px;box-shadow:0 6px 25px rgba(6,182,212,0.45);letter-spacing:0.5px;">
-                              🚀 VÀO PHÒNG HỌC TRỰC TUYẾN
-                            </a>
-                            <div style="margin-top:16px;">
-                              <a href="{{DASHBOARD_URL}}" target="_blank" style="color:#38bdf8;font-size:14px;font-weight:600;text-decoration:underline;">
-                                Truy cập Bảng điều khiển sinh viên DynForge →
-                              </a>
-                            </div>
-                          </div>
-
-                          <!-- 4. Mentee Refund & Protection Policy -->
-                          <div style="background-color:#081b38;background-image:linear-gradient(180deg, #081b38 0%, #051226 100%);background:linear-gradient(180deg, #081b38 0%, #051226 100%);border:1px solid #1e3a8a;border-radius:18px;padding:24px 26px;margin-bottom:28px;box-shadow:0 8px 30px rgba(2,6,23,0.5);">
-                            
-                            <div style="border-bottom:1px solid #1e293b;padding-bottom:12px;margin-bottom:16px;">
-                              <h3 style="color:#38bdf8;font-size:15px;font-weight:800;margin:0;letter-spacing:0.3px;text-transform:uppercase;">
-                                🛡️ CHÍNH SÁCH HOÀN TIỀN & BẢO VỆ HỌC VIÊN (MENTEE)
-                              </h3>
-                              <p style="color:#94a3b8;font-size:12px;margin:4px 0 0;">
-                                Quy định riêng dành cho Học viên theo Chính sách Ký quỹ DynForge Escrow
-                              </p>
-                            </div>
-
-                            <!-- Escrow Status Notice -->
-                            <div style="background:rgba(6,182,212,0.1);border-left:4px solid #06b6d4;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-                              <p style="margin:0;color:#e0f2fe;font-size:13px;line-height:1.6;">
-                                🔒 <strong>Học phí được bảo vệ:</strong> Khoản tiền <strong>{{FORMATTED_PRICE}} VNĐ</strong> đang được tạm giữ an toàn trong <strong>Quỹ Ký Quỹ DynForge Escrow</strong>. Tiền chưa chuyển cho Mentor và chỉ được giải ngân khi bạn xác nhận buổi học hoàn thành trọn vẹn.
-                              </p>
-                            </div>
-
-                            <!-- 2 Columns: Khi nào hoàn vs Khi nào không hoàn -->
-                            <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
-                              <tr>
-                                <td style="width:50%;vertical-align:top;padding-right:8px;">
-                                  <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:10px;padding:14px;box-sizing:border-box;">
-                                    <div style="color:#34d399;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
-                                      ✅ KHI NÀO BẠN ĐƯỢC HOÀN TIỀN?
-                                    </div>
-                                    <ul style="margin:0;padding-left:14px;color:#d1fae5;font-size:12px;line-height:1.65;">
-                                      <li style="margin-bottom:5px;">
-                                        <strong style="color:#ffffff;">Hoàn 100%:</strong> Mentor chủ động hủy lịch học vì bất kỳ lý do nào.
-                                      </li>
-                                      <li style="margin-bottom:5px;">
-                                        <strong style="color:#ffffff;">Hoàn 100%:</strong> Mentor vắng mặt (No-show) hoặc buổi học không diễn ra đúng cam kết.
-                                      </li>
-                                      <li style="margin-bottom:5px;">
-                                        <strong style="color:#ffffff;">Hoàn 100%:</strong> Bạn hủy lịch khi Mentor <em>chưa bấm nhận lớp</em>.
-                                      </li>
-                                      <li style="margin-bottom:5px;">
-                                        <strong style="color:#ffffff;">Hoàn 100%:</strong> Bạn tự hủy lịch <strong>trước giờ học ≥ 24 giờ</strong>.
-                                      </li>
-                                      <li>
-                                        <strong style="color:#fde047;">Hoàn 70%:</strong> Bạn hủy lịch trong khoảng <strong>12 giờ đến 24 giờ</strong> trước giờ học (30% bồi thường thời gian chuẩn bị của Mentor).
-                                      </li>
-                                    </ul>
-                                  </div>
-                                </td>
-                                <td style="width:50%;vertical-align:top;padding-left:8px;">
-                                  <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.3);border-radius:10px;padding:14px;box-sizing:border-box;">
-                                    <div style="color:#f87171;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
-                                      ❌ KHI NÀO KHÔNG ĐƯỢC HOÀN?
-                                    </div>
-                                    <ul style="margin:0;padding-left:14px;color:#fee2e2;font-size:12px;line-height:1.65;">
-                                      <li style="margin-bottom:8px;">
-                                        <strong style="color:#ffffff;">Hủy dưới 12 giờ:</strong> Hệ thống <em>khóa tính năng hủy trực tiếp</em> để đảm bảo quyền lợi thời gian của Mentor.
-                                      </li>
-                                      <li style="margin-bottom:8px;">
-                                        <strong style="color:#ffffff;">Học viên vắng mặt:</strong> Tự ý không tham gia phòng học (No-show) mà không báo trước hoặc không có lý do bất khả kháng.
-                                      </li>
-                                      <li>
-                                        <strong style="color:#ffffff;">Đã xác nhận hoàn thành:</strong> Sau khi bạn đã bấm xác nhận hoàn tất buổi học, thù lao đã được chuyển cho Mentor.
-                                      </li>
-                                    </ul>
-                                  </div>
-                                </td>
-                              </tr>
-                            </table>
-
-                            <!-- Quyền đổi lịch & Khiếu nại -->
-                            <div style="background:#0b1329;border:1px solid #1e293b;border-radius:10px;padding:12px 14px;">
-                              <div style="color:#fbbf24;font-size:12px;font-weight:700;margin-bottom:4px;">
-                                ⚖️ QUYỀN ĐỔI LỊCH & KHIẾU NẠI (DISPUTE):
-                              </div>
-                              <p style="margin:0 0 4px;color:#cbd5e1;font-size:12px;line-height:1.6;">
-                                • <strong>Đổi lịch học:</strong> Bạn được yêu cầu đổi lịch tối đa <strong>2 lần</strong> trước giờ học (hoàn toàn miễn phí).
-                              </p>
-                              <p style="margin:0;color:#cbd5e1;font-size:12px;line-height:1.6;">
-                                • <strong>Mở Khiếu Nại (Dispute):</strong> Sau khi buổi học bắt đầu <strong>15 phút</strong> (nếu Mentor không vào) hoặc trong vòng <strong>24 giờ</strong> sau buổi học, bạn có quyền mở Khiếu nại. Quỹ Escrow sẽ lập tức phong tỏa để Ban Quản Trị đối soát và hoàn tiền.
-                              </p>
-                            </div>
-
-                          </div>
-
-                          <p style="color:#64748b;font-size:13px;line-height:1.6;margin:0;text-align:center;">
-                            * Vui lòng có mặt trong phòng học trước giờ bắt đầu 5 phút để kiểm tra camera, micro và đường truyền internet.
-                          </p>
-
-                        </div>
-
-                        <!-- Full-Bleed Footer -->
-                        <div style="width:100%;background-color:#010712;background-image:linear-gradient(180deg, #010712 0%, #010712 100%);background:linear-gradient(180deg, #010712 0%, #010712 100%);border-top:1px solid #1e293b;padding:36px 20px;text-align:center;box-sizing:border-box;">
-                          <p style="margin:0 0 6px;font-size:14px;font-weight:700;color:#94a3b8;">
-                            DynForge Platform — Build People. Forge Futures.
-                          </p>
-                          <p style="margin:0 0 8px;font-size:12px;color:#64748b;">
-                            Email tự động gửi từ hệ thống DynForge đến hộp thư của bạn. Vui lòng không phản hồi trực tiếp vào địa chỉ này.
-                          </p>
-                          <p style="margin:0;font-size:12px;color:#475569;">
-                            © 2026 DynForge. Mọi quyền được bảo lưu.
-                          </p>
-                        </div>
-
-                      </td>
-                    </tr>
+                <div style="background-color:#0b152d;border:1px solid #1e293b;border-radius:16px;padding:16px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">📋 CHI TIẾT BUỔI HỌC</div>
+                  <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                    {{ROWS}}
                   </table>
+                </div>
 
-                </body>
-                </html>
+                <div style="background-color:#07172e;border:1px solid #1e3a8a;border-radius:14px;padding:16px 18px;font-size:12px;line-height:1.65;color:#cbd5e1;">
+                  <div style="color:#38bdf8;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:8px;">🛡️ TÓM TẮT QUYỀN LỢI KÝ QUỸ ESCROW</div>
+                  <div style="margin-bottom:6px;"><strong style="color:#34d399;">✓ Hoàn 100%:</strong> Mentor hủy / vắng mặt (No-show), hoặc bạn hủy khi Mentor chưa nhận lớp / trước giờ học ≥ 24 giờ.</div>
+                  <div style="margin-bottom:6px;"><strong style="color:#fbbf24;">◐ Hoàn 70%:</strong> Hủy trong khung 12h – 24h trước giờ học (30% bồi thường thời gian chuẩn bị của Mentor).</div>
+                  <div><strong style="color:#f87171;">✕ Dưới 12 giờ:</strong> Khóa hủy trực tiếp; bạn được đổi lịch miễn phí tối đa 2 lần hoặc mở Khiếu nại (Dispute) nếu buổi học có sự cố.</div>
+                </div>
                 """
-                .replace("{{GREETING_NAME}}", greetingName)
-                .replace("{{DATE_STR}}", dateStr)
-                .replace("{{TIME_RANGE_STR}}", timeRangeStr)
-                .replace("{{DURATION_MIN}}", String.valueOf(durationMin))
-                .replace("{{COURSE_NAME}}", courseName)
-                .replace("{{MENTOR_NAME}}", mentorName)
-                .replace("{{FORMAT_STR}}", formatStr)
-                .replace("{{FORMATTED_PRICE}}", formattedPrice)
-                .replace("{{BOOKING_ID}}", bookingId)
-                .replace("{{MEETING_URL}}", meetingUrl)
-                .replace("{{DASHBOARD_URL}}", dashboardUrl);
+                .replace("{{DATE_STR}}", escapeHtml(dateStr))
+                .replace("{{TIME_RANGE}}", escapeHtml(timeRangeStr))
+                .replace("{{DURATION}}", String.valueOf(durationMin))
+                .replace("{{ROWS}}",
+                        detailRow("Môn học", safeCourse, false)
+                                + detailRow("Mentor phụ trách", safeMentor, false)
+                                + detailRow("Hình thức", safeFormat, false)
+                                + detailRow("Học phí ký quỹ", "<span style=\"color:#34d399;font-size:15px;font-weight:800;\">" + escapeHtml(formattedPrice) + "</span> <span style=\"color:#94a3b8;font-size:12px;font-weight:400;\">(Đang giữ Escrow)</span>", false)
+                                + detailRow("Mã lịch hẹn", "<span style=\"color:#38bdf8;font-family:monospace;\">#" + escapeHtml(bookingId) + "</span>", true)
+                );
 
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
-            String sender = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail : username;
-            helper.setFrom(sender, senderName);
-            helper.setTo(menteeEmail);
-            helper.setSubject("[DynForge] Xác nhận đặt lịch & thanh toán thành công - Môn " + courseCode);
-            helper.setText(html, true);
-            mailSender.send(message);
-            log.info("Booking payment confirmation email sent successfully to {} for booking #{}", menteeEmail, bookingId);
-        } catch (Exception e) {
-            log.error("Failed to send booking payment confirmation email to {}: {}", menteeEmail, e.getMessage());
-        }
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.CYAN,
+                DEFAULT_PORTAL_SUBTITLE,
+                dateStr + " · " + timeRangeStr + " (GMT+7) · " + formattedPrice + " đã được bảo vệ trong Escrow.",
+                "✓ ĐẶT LỊCH & KÝ QUỸ THÀNH CÔNG",
+                "Xác Nhận Lịch Học Của Bạn",
+                "Xin chào <strong style=\"color:#ffffff;\">" + greetingName + "</strong>, lịch học của bạn đã được tạo thành công. Học phí <strong style=\"color:#34d399;\">" + escapeHtml(formattedPrice) + "</strong> đang được giữ an toàn trong Quỹ Ký Quỹ DynForge Escrow.",
+                body,
+                "🚀 Vào Phòng Học Trực Tuyến",
+                joinRoomUrl("/dashboard/sessions", bookingId),
+                "Xem lịch học trên Bảng điều khiển sinh viên →",
+                frontendUrl("/dashboard/sessions")
+        );
+
+        sendEmailDirect(menteeEmail, "[DynForge] Xác nhận đặt lịch & thanh toán thành công - Môn " + courseCode, html);
     }
 
     @Async
@@ -465,8 +576,104 @@ public class MailService {
 
     /**
      * Gửi email thông báo cho Mentor khi có Mentee đặt lịch học và thanh toán ký quỹ thành công.
-     * Chạy bất đồng bộ (@Async) song song với email của Mentee.
+     * Hiển thị minh bạch cả tổng học phí ký quỹ lẫn thù lao thực nhận sau phí nền tảng,
+     * và điều hướng tới tab Yêu cầu (/mentor/sessions?tab=Requests) để Mentor bấm Chấp nhận.
      */
+    @Async
+    public void sendMentorNewBookingEmail(
+            String mentorEmail,
+            String mentorName,
+            String menteeName,
+            String menteeEmail,
+            String bookingId,
+            String roomId,
+            String courseCode,
+            String courseName,
+            String formatStr,
+            Instant startAt,
+            int durationMin,
+            long grossPrice,
+            Double commissionRate
+    ) {
+        if (mentorEmail == null || mentorEmail.isBlank()) {
+            log.warn("Cannot send mentor booking notification: mentor email is empty for booking #{}", bookingId);
+            return;
+        }
+
+        double effectiveRate = (commissionRate != null && commissionRate > 0.0 && commissionRate < 1.0)
+                ? commissionRate
+                : 0.15;
+        long netEarnings = Math.round(grossPrice * (1.0 - effectiveRate));
+        int mentorSharePct = (int) Math.round((1.0 - effectiveRate) * 100.0);
+        int feePct = 100 - mentorSharePct;
+
+        String dateStr = formatVnDate(startAt);
+        String timeRangeStr = formatVnTimeRange(startAt, durationMin);
+        String formattedGross = formatVnd(grossPrice);
+        String formattedNet = formatVnd(netEarnings);
+
+        String greetingMentor = (mentorName != null && !mentorName.isBlank()) ? mentorName.trim() : "Giảng viên";
+        String studentName = (menteeName != null && !menteeName.isBlank()) ? menteeName.trim() : "Học viên";
+        String studentMailDisplay = (menteeEmail != null && !menteeEmail.isBlank()) ? menteeEmail.trim() : "Đã bảo mật qua hệ thống";
+        String safeCourse = escapeHtml(courseName != null && !courseName.isBlank() ? courseName : courseCode);
+        String safeFormat = escapeHtml(formatStr != null ? formatStr : "Trực tuyến");
+
+        if (!isConfigured()) {
+            log.info("[Mentor Booking Email] (Mail not configured) Booking #{} notification for mentor {}: Mentee={}, Date={}, Time={}, Course={}, Gross={}, Net={}",
+                    bookingId, mentorEmail, studentName, dateStr, timeRangeStr, courseName, formattedGross, formattedNet);
+            return;
+        }
+
+        String body = """
+                <div style="background-color:#062620;background-image:linear-gradient(180deg,#062620 0%,#062620 100%);border:1.5px solid #10b981;border-radius:16px;padding:18px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#6ee7b7;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">⏰ KHUNG GIỜ DẠY (GIỜ VIỆT NAM · GMT+7)</div>
+                  <div style="font-size:17px;font-weight:800;color:#ffffff;margin-bottom:8px;">{{DATE_STR}}</div>
+                  <span style="display:inline-block;background-color:#064e3b;border:1px solid #059669;color:#6ee7b7;font-size:15px;font-weight:800;padding:6px 14px;border-radius:8px;">{{TIME_RANGE}} · {{DURATION}} phút</span>
+                </div>
+
+                <div style="background-color:#0b152d;border:1px solid #1e293b;border-radius:16px;padding:16px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">📋 THÔNG TIN HỌC VIÊN &amp; THÙ LAO KÝ QUỸ</div>
+                  <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                    {{ROWS}}
+                  </table>
+                </div>
+
+                <div style="background-color:#041a18;border-left:3px solid #10b981;border-radius:10px;padding:14px 16px;font-size:12px;color:#d1fae5;line-height:1.65;">
+                  <div style="color:#6ee7b7;font-weight:800;margin-bottom:6px;">💼 LƯU Ý NHẬN LỚP &amp; GIẢI NGÂN ESCROW</div>
+                  <div style="margin-bottom:5px;">• Vui lòng bấm <strong>"Chấp nhận"</strong> tại tab <strong>Yêu cầu</strong> để xác nhận lịch dạy với học viên.</div>
+                  <div style="margin-bottom:5px;">• Sau khi dạy xong, nhớ bấm <strong>"Đã dạy xong (Mark Taught)"</strong> trong vòng 24 giờ — tiền sẽ giải ngân khi học viên xác nhận hoặc tự động sau 24 giờ.</div>
+                  <div>• Học viên hủy trong khung 12h – 24h trước giờ học: bạn nhận bồi thường 30% (sau phí nền tảng). Mentor tự hủy hoặc vắng mặt (No-show): hoàn 100% cho học viên.</div>
+                </div>
+                """
+                .replace("{{DATE_STR}}", escapeHtml(dateStr))
+                .replace("{{TIME_RANGE}}", escapeHtml(timeRangeStr))
+                .replace("{{DURATION}}", String.valueOf(durationMin))
+                .replace("{{ROWS}}",
+                        detailRow("Học viên", escapeHtml(studentName) + " <span style=\"color:#38bdf8;font-weight:400;\">(" + escapeHtml(studentMailDisplay) + ")</span>", false)
+                                + detailRow("Môn học", safeCourse, false)
+                                + detailRow("Hình thức", safeFormat, false)
+                                + detailRow("Học phí học viên đóng", "<span style=\"color:#cbd5e1;\">" + escapeHtml(formattedGross) + "</span> <span style=\"color:#64748b;font-size:12px;font-weight:400;\">(Đã khóa Escrow)</span>", false)
+                                + detailRow("Thù lao thực nhận (" + mentorSharePct + "%)", "<span style=\"color:#34d399;font-size:16px;font-weight:800;\">" + escapeHtml(formattedNet) + "</span> <span style=\"color:#6ee7b7;font-size:12px;font-weight:400;\">(Sau phí nền tảng " + feePct + "%)</span>", false)
+                                + detailRow("Mã lịch hẹn", "<span style=\"color:#38bdf8;font-family:monospace;\">#" + escapeHtml(bookingId) + "</span>", true)
+                );
+
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.EMERALD,
+                MENTOR_PORTAL_SUBTITLE,
+                dateStr + " · " + timeRangeStr + " · Thù lao thực nhận dự kiến " + formattedNet + " (" + mentorSharePct + "%).",
+                "✨ LỊCH DẠY MỚI · HỌC PHÍ ĐÃ KÝ QUỸ",
+                "Bạn Có Lịch Dạy Mới",
+                "Xin chào <strong style=\"color:#ffffff;\">" + escapeHtml(greetingMentor) + "</strong>, học viên <strong style=\"color:#6ee7b7;\">" + escapeHtml(studentName) + "</strong> vừa thanh toán ký quỹ và đặt lịch học với bạn.",
+                body,
+                "📋 Xem & Chấp Nhận Lịch Dạy",
+                frontendUrl("/mentor/sessions?tab=Requests"),
+                "Mở Bảng điều khiển Giảng viên →",
+                frontendUrl("/mentor/dashboard")
+        );
+
+        sendEmailDirect(mentorEmail, "[DynForge] Bạn có lịch dạy mới từ học viên " + studentName + " - Môn " + courseCode, html);
+    }
+
     @Async
     public void sendMentorNewBookingEmail(
             String mentorEmail,
@@ -482,309 +689,8 @@ public class MailService {
             int durationMin,
             long earningsAmount
     ) {
-        if (mentorEmail == null || mentorEmail.isBlank()) {
-            log.warn("Cannot send mentor booking notification: mentor email is empty for booking #{}", bookingId);
-            return;
-        }
-
-        // Format detailed time in Vietnam Zone (Asia/Ho_Chi_Minh - GMT+7)
-        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
-        ZonedDateTime startVn = startAt.atZone(vnZone);
-        ZonedDateTime endVn = startAt.plus(Duration.ofMinutes(durationMin)).atZone(vnZone);
-
-        DateTimeFormatter dateFormatter = DateTimeFormatter.ofPattern("EEEE, 'ngày' dd/MM/yyyy", Locale.forLanguageTag("vi-VN"));
-        DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("vi-VN"));
-
-        String rawDate = startVn.format(dateFormatter);
-        String dateStr = rawDate;
-        if (rawDate != null && !rawDate.isEmpty()) {
-            dateStr = Character.toUpperCase(rawDate.charAt(0)) + rawDate.substring(1);
-        }
-        String timeRangeStr = startVn.format(timeFormatter) + " - " + endVn.format(timeFormatter) + " (Giờ Việt Nam - GMT+7)";
-
-        NumberFormat currencyFormat = NumberFormat.getInstance(new Locale("vi", "VN"));
-        String formattedPrice = currencyFormat.format(earningsAmount);
-
-        String meetingUrl = joinRoomUrl("/mentor/dashboard", bookingId);
-        String dashboardUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
-                ? frontendBaseUrl + "/mentor/dashboard"
-                : "http://localhost:5173/mentor/dashboard";
-
-        String greetingMentor = (mentorName != null && !mentorName.isBlank()) ? mentorName : "Giảng viên";
-        String studentName = (menteeName != null && !menteeName.isBlank()) ? menteeName : "Học viên";
-        String studentMailDisplay = (menteeEmail != null && !menteeEmail.isBlank()) ? menteeEmail : "Đã bảo mật qua hệ thống";
-
-        if (!isConfigured()) {
-            log.info("[Mentor Booking Email] (Mail not configured) Booking #{} notification for mentor {}: Mentee={}, Date={}, Time={}, Course={}, Price={}",
-                    bookingId, mentorEmail, studentName, dateStr, timeRangeStr, courseName, formattedPrice);
-            return;
-        }
-
-        String html = """
-                <!DOCTYPE html>
-                <html lang="vi">
-                <head>
-                  <meta charset="UTF-8">
-                  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                  <meta name="color-scheme" content="light only">
-                  <meta name="supported-color-schemes" content="light only">
-                  <title>Thông báo lịch dạy mới - DynForge</title>
-                  <style>
-                    :root {
-                      color-scheme: light only;
-                      supported-color-schemes: light only;
-                    }
-                    body, table, td, div, p, span, h1, h2 {
-                      -webkit-font-smoothing: antialiased;
-                    }
-                  </style>
-                </head>
-                <body style="margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;width:100% !important;min-height:100vh;">
-                  
-                  <!-- Full-width outer wrapper with anti-inversion gradient -->
-                  <table width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#020b18" style="width:100%;margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);table-layout:fixed;">
-                    <tr>
-                      <td align="center" bgcolor="#020b18" style="padding:0;margin:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                        
-                        <!-- Top Full-Bleed Brand Header -->
-                        <div style="width:100%;background:linear-gradient(180deg, #07152d 0%, #020b18 100%);border-bottom:2px solid #10b981;padding:40px 20px 32px;text-align:center;box-sizing:border-box;">
-                          <h1 style="color:#ffffff;margin:0 0 6px;font-size:28px;font-weight:900;letter-spacing:1px;text-transform:uppercase;">
-                            Dyn<span style="color:#10b981;">Forge</span>
-                          </h1>
-                          <p style="color:#6ee7b7;margin:0;font-size:12px;text-transform:uppercase;letter-spacing:2px;font-weight:700;">
-                            Cổng Quản Lý Giảng Viên & Cố Vấn Học Thuật
-                          </p>
-                        </div>
-
-                        <!-- Main Content Container (880px Spacious Cockpit View) with anti-inversion background -->
-                        <div style="width:100%;max-width:880px;margin:0 auto;padding:40px 24px;text-align:left;box-sizing:border-box;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                          
-                          <!-- Salutation & Status Badge -->
-                          <div style="text-align:center;margin-bottom:36px;">
-                            <div style="display:inline-block;background-color:#064e3b;background-image:linear-gradient(180deg, #064e3b 0%, #064e3b 100%);color:#6ee7b7;padding:8px 22px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid #059669;letter-spacing:0.5px;margin-bottom:16px;">
-                              ✨ BẠN CÓ LỊCH DẠY MỚI · HỌC PHÍ ĐÃ KÝ QUỸ
-                            </div>
-                            <h2 style="color:#ffffff;margin:0 0 10px;font-size:26px;font-weight:800;letter-spacing:-0.5px;">
-                              Thông Báo Đặt Lịch Dạy Học Viên
-                            </h2>
-                            <p style="color:#94a3b8;margin:0 auto;font-size:15px;line-height:1.6;max-width:640px;">
-                              Xin chào <strong style="color:#ffffff;">{{MENTOR_NAME}}</strong>, học viên <strong style="color:#38bdf8;">{{MENTEE_NAME}}</strong> vừa hoàn tất thanh toán và đặt lịch học với bạn. Học phí đã được lưu ký an toàn trong Quỹ Ký Quỹ Escrow.
-                            </p>
-                          </div>
-
-                          <!-- 1. Highlight Spotlight: Detailed Session Time -->
-                          <div style="background-color:#081b38;background-image:linear-gradient(180deg, #081b38 0%, #081b38 100%);background:linear-gradient(180deg, #081b38 0%, #081b38 100%);border:2px solid #10b981;border-radius:20px;padding:32px;margin-bottom:30px;box-shadow:0 0 35px rgba(16,185,129,0.2);">
-                            <div style="font-size:12px;font-weight:800;color:#6ee7b7;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              ⏰ THỜI GIAN BUỔI DẠY CHI TIẾT (GIỜ VIỆT NAM - GMT+7)
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;">
-                              <tr>
-                                <td style="padding:10px 0;width:30%;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  📅 Ngày dạy:
-                                </td>
-                                <td style="padding:10px 0;color:#ffffff;font-size:18px;font-weight:800;vertical-align:middle;">
-                                  {{DATE_STR}}
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  🕐 Khung giờ:
-                                </td>
-                                <td style="padding:10px 0;vertical-align:middle;">
-                                  <span style="display:inline-block;background-color:#064e3b;background-image:linear-gradient(180deg, #064e3b 0%, #064e3b 100%);color:#6ee7b7;border:1px solid #059669;padding:8px 18px;border-radius:10px;font-size:18px;font-weight:800;letter-spacing:0.5px;">
-                                    {{TIME_RANGE_STR}}
-                                  </span>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;font-size:15px;font-weight:600;vertical-align:middle;">
-                                  ⏳ Thời lượng:
-                                </td>
-                                <td style="padding:10px 0;color:#f8fafc;font-size:16px;font-weight:700;vertical-align:middle;">
-                                  {{DURATION_MIN}} phút ({{FORMAT_STR}})
-                                </td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 2. Mentee & Booking Info Table -->
-                          <div style="background-color:#0b152d;background-image:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);background:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);border:1px solid #1e293b;border-radius:20px;padding:28px 32px;margin-bottom:30px;">
-                            <div style="font-size:12px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              📋 THÔNG TIN HỌC VIÊN & THÙ LAO KÝ QUỸ
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;font-size:15px;">
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;width:35%;border-bottom:1px solid #1e293b;">Học viên:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:700;border-bottom:1px solid #1e293b;">{{MENTEE_NAME}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Email học viên:</td>
-                                <td style="padding:10px 0;color:#38bdf8;font-weight:600;border-bottom:1px solid #1e293b;">{{MENTEE_EMAIL}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Môn học:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:700;border-bottom:1px solid #1e293b;">{{COURSE_NAME}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Hình thức:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-weight:600;border-bottom:1px solid #1e293b;">{{FORMAT_STR}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Thù lao giảng dạy:</td>
-                                <td style="padding:10px 0;color:#10b981;font-weight:800;font-size:18px;border-bottom:1px solid #1e293b;">
-                                  {{FORMATTED_PRICE}} VNĐ 
-                                  <span style="font-size:12px;font-weight:600;color:#6ee7b7;margin-left:6px;">(Đã lưu ký trong quỹ Escrow)</span>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;">Mã lịch hẹn:</td>
-                                <td style="padding:10px 0;color:#38bdf8;font-family:monospace;font-size:14px;font-weight:700;">#{{BOOKING_ID}}</td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 3. Primary CTA Button -->
-                          <div style="text-align:center;margin:40px 0 36px;">
-                            <a href="{{MEETING_URL}}" target="_blank" style="display:inline-block;background:linear-gradient(135deg, #10b981 0%, #0284c7 100%);color:#ffffff;font-size:18px;font-weight:800;text-decoration:none;padding:18px 48px;border-radius:14px;box-shadow:0 6px 25px rgba(16,185,129,0.4);letter-spacing:0.5px;">
-                              🚀 VÀO PHÒNG HỌC TRỰC TUYẾN
-                            </a>
-                            <div style="margin-top:16px;">
-                              <a href="{{DASHBOARD_URL}}" target="_blank" style="color:#6ee7b7;font-size:14px;font-weight:600;text-decoration:underline;">
-                                Quản lý lịch dạy tại Bảng điều khiển Giảng viên →
-                              </a>
-                            </div>
-                          </div>
-
-                          <!-- 4. Mentor Payout, Compensation & Penalty Policy -->
-                          <div style="background-color:#041a18;background-image:linear-gradient(180deg, #041a18 0%, #020f0e 100%);background:linear-gradient(180deg, #041a18 0%, #020f0e 100%);border:1px solid #065f46;border-radius:18px;padding:24px 26px;margin-bottom:28px;box-shadow:0 8px 30px rgba(2,6,23,0.5);">
-                            
-                            <div style="border-bottom:1px solid #064e3b;padding-bottom:12px;margin-bottom:16px;">
-                              <h3 style="color:#6ee7b7;font-size:15px;font-weight:800;margin:0;letter-spacing:0.3px;text-transform:uppercase;">
-                                💼 CHÍNH SÁCH THÙ LAO & CAM KẾT DÀNH CHO MENTOR
-                              </h3>
-                              <p style="color:#94a3b8;font-size:12px;margin:4px 0 0;">
-                                Quy định riêng dành cho Giảng viên theo Chính sách Ký quỹ DynForge Escrow
-                              </p>
-                            </div>
-
-                            <!-- Escrow Payout Notice -->
-                            <div style="background:rgba(16,185,129,0.1);border-left:4px solid #10b981;border-radius:8px;padding:12px 14px;margin-bottom:16px;">
-                              <p style="margin:0;color:#d1fae5;font-size:13px;line-height:1.6;">
-                                💰 <strong>Thù lao đảm bảo trong Quỹ Escrow:</strong> Học viên đã thanh toán vào Quỹ Ký Quỹ. Thù lao của bạn được tính bằng <strong>85% học phí</strong> (DynForge giữ 15% hoa hồng vận hành phòng học trực tuyến và bảo vệ giao dịch).
-                              </p>
-                            </div>
-
-                            <!-- 2 Columns: Khi nào nhận tiền/bồi thường vs Khi nào không được nhận/bị phạt -->
-                            <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
-                              <tr>
-                                <td style="width:50%;vertical-align:top;padding-right:8px;">
-                                  <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:10px;padding:14px;box-sizing:border-box;">
-                                    <div style="color:#34d399;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
-                                      💵 KHI NÀO MENTOR NHẬN ĐƯỢC TIỀN?
-                                    </div>
-                                    <ul style="margin:0;padding-left:14px;color:#d1fae5;font-size:12px;line-height:1.65;">
-                                      <li style="margin-bottom:6px;">
-                                        <strong style="color:#ffffff;">Giải ngân tức thì:</strong> Khi học viên bấm <em>"Xác nhận hoàn thành"</em> sau buổi học, thù lao chuyển ngay vào ví của bạn.
-                                      </li>
-                                      <li style="margin-bottom:6px;">
-                                        <strong style="color:#ffffff;">Tự động giải ngân sau 24h:</strong> Sau khi bạn đánh dấu <em>"Đã dạy xong"</em>, nếu học viên không khiếu nại trong 24h, tiền tự động vào ví.
-                                      </li>
-                                      <li>
-                                        <strong style="color:#fde047;">Được bồi thường 30%:</strong> Nếu học viên hủy lịch trong khoảng <strong>12h - 24h</strong> trước giờ học, bạn nhận 30% học phí bồi thường (sau khi trừ 15% hoa hồng) vào ví để bù đắp thời gian đã giữ lịch.
-                                      </li>
-                                    </ul>
-                                  </div>
-                                </td>
-                                <td style="width:50%;vertical-align:top;padding-left:8px;">
-                                  <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.3);border-radius:10px;padding:14px;box-sizing:border-box;">
-                                    <div style="color:#f87171;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">
-                                      ⚠️ KHÔNG ĐƯỢC NHẬN TIỀN & XỬ PHẠT
-                                    </div>
-                                    <ul style="margin:0;padding-left:14px;color:#fee2e2;font-size:12px;line-height:1.65;">
-                                      <li style="margin-bottom:8px;">
-                                        <strong style="color:#ffffff;">Mentor tự ý hủy lịch:</strong> Bạn <em>không nhận được tiền</em>, 100% học phí hoàn trả cho học viên. Đồng thời tài khoản bị ghi nhận <strong>+1 lần hủy lịch</strong>, làm giảm uy tín và thứ hạng hiển thị.
-                                      </li>
-                                      <li style="margin-bottom:8px;">
-                                        <strong style="color:#ffffff;">Vắng mặt (No-show):</strong> Không vào phòng dạy hoặc vào trễ quá 15 phút không báo trước, học viên có quyền khiếu nại và nhận hoàn 100% tiền.
-                                      </li>
-                                      <li>
-                                        <strong style="color:#ffffff;">Dạy sai môn / không đúng cam kết:</strong> Nếu học viên khiếu nại thành công, thù lao sẽ bị hủy bỏ hoàn trả cho học viên.
-                                      </li>
-                                    </ul>
-                                  </div>
-                                </td>
-                              </tr>
-                            </table>
-
-                            <!-- Quyền giải trình & Đối soát -->
-                            <div style="background:#021714;border:1px solid #065f46;border-radius:10px;padding:12px 14px;">
-                              <div style="color:#6ee7b7;font-size:12px;font-weight:700;margin-bottom:4px;">
-                                🛡️ QUYỀN GIẢI TRÌNH & ĐỐI SOÁT KHIẾU NẠI:
-                              </div>
-                              <p style="margin:0 0 4px;color:#a7f3d0;font-size:12px;line-height:1.6;">
-                                • Nếu học viên mở khiếu nại, bạn có quyền gửi giải trình và cung cấp bằng chứng (ảnh chụp màn hình, nhật ký phòng học) trực tiếp trên Bảng điều khiển Mentor.
-                              </p>
-                              <p style="margin:0;color:#a7f3d0;font-size:12px;line-height:1.6;">
-                                • Ban Trọng tài DynForge sẽ đối soát khách quan dữ liệu phòng học (telemetry) để bảo vệ tối đa quyền lợi và công sức giảng dạy của bạn.
-                              </p>
-                            </div>
-
-                          </div>
-
-                          <p style="color:#64748b;font-size:13px;line-height:1.6;margin:0;text-align:center;">
-                            * Email này là thông báo tự động từ hệ thống DynForge xác nhận lịch dạy chính thức của bạn.
-                          </p>
-
-                        </div>
-
-                        <!-- Full-Bleed Footer -->
-                        <div style="width:100%;background-color:#010712;background-image:linear-gradient(180deg, #010712 0%, #010712 100%);background:linear-gradient(180deg, #010712 0%, #010712 100%);border-top:1px solid #1e293b;padding:36px 20px;text-align:center;box-sizing:border-box;">
-                          <p style="margin:0 0 6px;font-size:14px;font-weight:700;color:#94a3b8;">
-                            DynForge Platform — Build People. Forge Futures.
-                          </p>
-                          <p style="margin:0 0 8px;font-size:12px;color:#64748b;">
-                            Cổng thông tin giảng viên và cố vấn học thuật DynForge. Vui lòng không trả lời thư này.
-                          </p>
-                          <p style="margin:0;font-size:12px;color:#475569;">
-                            © 2026 DynForge. Mọi quyền được bảo lưu.
-                          </p>
-                        </div>
-
-                      </td>
-                    </tr>
-                  </table>
-
-                </body>
-                </html>
-                """
-                .replace("{{MENTOR_NAME}}", greetingMentor)
-                .replace("{{MENTEE_NAME}}", studentName)
-                .replace("{{MENTEE_EMAIL}}", studentMailDisplay)
-                .replace("{{DATE_STR}}", dateStr)
-                .replace("{{TIME_RANGE_STR}}", timeRangeStr)
-                .replace("{{DURATION_MIN}}", String.valueOf(durationMin))
-                .replace("{{COURSE_NAME}}", courseName)
-                .replace("{{FORMAT_STR}}", formatStr)
-                .replace("{{FORMATTED_PRICE}}", formattedPrice)
-                .replace("{{BOOKING_ID}}", bookingId)
-                .replace("{{MEETING_URL}}", meetingUrl)
-                .replace("{{DASHBOARD_URL}}", dashboardUrl);
-
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
-            String sender = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail : username;
-            helper.setFrom(sender, senderName);
-            helper.setTo(mentorEmail);
-            helper.setSubject("[DynForge] Bạn có lịch dạy mới từ học viên " + studentName + " - Môn " + courseCode);
-            helper.setText(html, true);
-            mailSender.send(message);
-            log.info("Mentor booking notification email sent successfully to {} for booking #{}", mentorEmail, bookingId);
-        } catch (Exception e) {
-            log.error("Failed to send mentor booking notification email to {}: {}", mentorEmail, e.getMessage());
-        }
+        sendMentorNewBookingEmail(mentorEmail, mentorName, menteeName, menteeEmail, bookingId, roomId,
+                courseCode, courseName, formatStr, startAt, durationMin, earningsAmount, 0.15);
     }
 
     @Async
@@ -801,21 +707,11 @@ public class MailService {
             int durationMin,
             long earningsAmount
     ) {
-        sendMentorNewBookingEmail(mentorEmail, mentorName, menteeName, menteeEmail, bookingId, null, courseCode, courseName, formatStr, startAt, durationMin, earningsAmount);
+        sendMentorNewBookingEmail(mentorEmail, mentorName, menteeName, menteeEmail, bookingId, null,
+                courseCode, courseName, formatStr, startAt, durationMin, earningsAmount, 0.15);
     }
 
-    private String formatVnDateTimeRange(Instant startAt, int durationMin) {
-        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
-        ZonedDateTime startVn = startAt.atZone(vnZone);
-        ZonedDateTime endVn = startAt.plus(Duration.ofMinutes(durationMin)).atZone(vnZone);
-        DateTimeFormatter dateFormatter = DateTimeFormatter.ofPattern("EEEE, 'ngày' dd/MM/yyyy", Locale.forLanguageTag("vi-VN"));
-        DateTimeFormatter timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("vi-VN"));
-        String dateStr = startVn.format(dateFormatter);
-        if (!dateStr.isEmpty()) {
-            dateStr = Character.toUpperCase(dateStr.charAt(0)) + dateStr.substring(1);
-        }
-        return dateStr + " | " + startVn.format(timeFormatter) + " - " + endVn.format(timeFormatter) + " (GMT+7)";
-    }
+    // ── 4. Reschedule, Cancellation & Post-Session Reminder Emails ─────────────
 
     @Async
     public void sendRescheduleNotificationToMentor(
@@ -833,7 +729,9 @@ public class MailService {
 
         String oldTimeStr = formatVnDateTimeRange(oldStartAt, durationMin);
         String newTimeStr = formatVnDateTimeRange(newStartAt, durationMin);
-        String meetingUrl = joinRoomUrl("/mentor/dashboard", bookingId);
+        String safeMentor = escapeHtml(mentorName != null && !mentorName.isBlank() ? mentorName : "Mentor");
+        String safeMentee = escapeHtml(menteeName != null && !menteeName.isBlank() ? menteeName : "Học viên");
+        String safeCourse = escapeHtml(courseCode != null ? courseCode : "");
 
         if (!isConfigured()) {
             log.info("[Reschedule Notice] (Mail not configured) Booking #{} rescheduled by {}. Old: {}, New: {}",
@@ -841,24 +739,36 @@ public class MailService {
             return;
         }
 
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#06b6d4;margin:0 0 12px">DynForge - Thông Báo Cập Nhật Lịch Học</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Học viên <b>%s</b> đã đổi lịch buổi học môn <b>%s</b> (Booking #%s).</p>
-                  <div style="background:#081b38;border:1px solid #06b6d4;border-radius:8px;padding:16px;margin:16px 0">
-                    <p style="margin:4px 0;color:#94a3b8">Lịch học cũ: <span style="text-decoration:line-through;color:#ef4444">%s</span></p>
-                    <p style="margin:4px 0;color:#38bdf8;font-size:16px;font-weight:700">Lịch học mới: %s</p>
-                    <p style="margin:4px 0;color:#cbd5e1">Thời lượng: %d phút</p>
+        String body = """
+                <div style="background-color:#081b38;background-image:linear-gradient(180deg,#081b38 0%,#081b38 100%);border:1.5px solid #06b6d4;border-radius:16px;padding:18px 20px;">
+                  <div style="font-size:11px;font-weight:800;color:#67e8f9;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:12px;">SO SÁNH THỜI GIAN MỚI (GMT+7)</div>
+                  <div style="padding:10px 12px;background-color:#0b152d;border-radius:10px;margin-bottom:10px;">
+                    <div style="font-size:11px;color:#94a3b8;">LỊCH CŨ</div>
+                    <div style="font-size:13px;color:#f87171;text-decoration:line-through;margin-top:2px;">{{OLD_TIME}}</div>
                   </div>
-                  <p>Phòng học trực tuyến: <a href="%s" style="color:#06b6d4;font-weight:700">%s</a></p>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
+                  <div style="padding:12px;background-color:#083344;border:1px solid #0284c7;border-radius:10px;">
+                    <div style="font-size:11px;color:#67e8f9;font-weight:700;">LỊCH HỌC MỚI CHÍNH THỨC</div>
+                    <div style="font-size:15px;color:#ffffff;font-weight:800;margin-top:2px;">{{NEW_TIME}}</div>
+                    <div style="font-size:12px;color:#cbd5e1;margin-top:4px;">Thời lượng: {{DURATION}} phút · Booking #{{BOOKING_ID}}</div>
+                  </div>
                 </div>
-                """.formatted(
-                mentorName != null ? mentorName : "Mentor",
-                menteeName != null ? menteeName : "Học viên",
-                courseCode, bookingId,
-                oldTimeStr, newTimeStr, durationMin, meetingUrl, meetingUrl
+                """
+                .replace("{{OLD_TIME}}", escapeHtml(oldTimeStr))
+                .replace("{{NEW_TIME}}", escapeHtml(newTimeStr))
+                .replace("{{DURATION}}", String.valueOf(durationMin))
+                .replace("{{BOOKING_ID}}", escapeHtml(bookingId));
+
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.CYAN,
+                MENTOR_PORTAL_SUBTITLE,
+                "Học viên đã cập nhật lịch buổi học môn " + courseCode + " sang " + newTimeStr + ".",
+                "↻ CẬP NHẬT LỊCH HỌC (≥ 24H)",
+                "Học Viên Đã Đổi Lịch Buổi Học",
+                "Xin chào <strong style=\"color:#ffffff;\">" + safeMentor + "</strong>, học viên <strong style=\"color:#38bdf8;\">" + safeMentee + "</strong> đã đổi lịch buổi học môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong>.",
+                body,
+                "📅 Xem Lịch Dạy Đã Cập Nhật",
+                frontendUrl("/mentor/sessions"),
+                null, null
         );
 
         sendEmailDirect(mentorEmail, "[DynForge] Học viên đã đổi lịch buổi học môn " + courseCode, html);
@@ -893,7 +803,9 @@ public class MailService {
 
         String oldTimeStr = formatVnDateTimeRange(oldStartAt, durationMin);
         String pendingTimeStr = formatVnDateTimeRange(pendingStartAt, durationMin);
-        String sessionsUrl = (frontendBaseUrl != null ? frontendBaseUrl : "http://localhost:5173") + "/mentor/sessions";
+        String safeMentor = escapeHtml(mentorName != null && !mentorName.isBlank() ? mentorName : "Mentor");
+        String safeMentee = escapeHtml(menteeName != null && !menteeName.isBlank() ? menteeName : "Học viên");
+        String safeCourse = escapeHtml(courseCode != null ? courseCode : "");
 
         if (!isConfigured()) {
             log.info("[Reschedule Request] (Mail not configured) Booking #{} reschedule request from {}. Old: {}, Pending: {}",
@@ -901,25 +813,36 @@ public class MailService {
             return;
         }
 
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#eab308;margin:0 0 12px">DynForge - Yêu Cầu Đổi Lịch Học Chờ Phê Duyệt</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Học viên <b>%s</b> đã gửi yêu cầu đổi lịch buổi học môn <b>%s</b> (Booking #%s) trong khung thời gian 12h - 24h trước buổi học.</p>
-                  <div style="background:#081b38;border:1px solid #eab308;border-radius:8px;padding:16px;margin:16px 0">
-                    <p style="margin:4px 0;color:#94a3b8">Lịch học hiện tại: %s</p>
-                    <p style="margin:4px 0;color:#facc15;font-size:16px;font-weight:700">Khung giờ đề xuất mới: %s</p>
-                    <p style="margin:4px 0;color:#cbd5e1">Thời lượng: %d phút</p>
+        String body = """
+                <div style="background-color:#271707;background-image:linear-gradient(180deg,#271707 0%,#271707 100%);border:1.5px solid #f59e0b;border-radius:16px;padding:18px 20px;">
+                  <div style="font-size:11px;font-weight:800;color:#fde68a;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:12px;">SO SÁNH THỜI GIAN ĐỀ XUẤT (GMT+7)</div>
+                  <div style="padding:10px 12px;background-color:#0b152d;border-radius:10px;margin-bottom:10px;">
+                    <div style="font-size:11px;color:#94a3b8;">LỊCH HIỆN TẠI</div>
+                    <div style="font-size:13px;color:#cbd5e1;text-decoration:line-through;margin-top:2px;">{{OLD_TIME}}</div>
                   </div>
-                  <p>Vui lòng đăng nhập vào trang quản lý lịch dạy để Đồng ý hoặc Từ chối yêu cầu đổi lịch này:</p>
-                  <p><a href="%s" style="display:inline-block;background:#eab308;color:#000;font-weight:700;padding:10px 20px;border-radius:6px;text-decoration:none">Xem & Phản Hồi Trên Hệ Thống</a></p>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
+                  <div style="padding:12px;background-color:#451a03;border:1px solid #d97706;border-radius:10px;">
+                    <div style="font-size:11px;color:#fde68a;font-weight:700;">KHUNG GIỜ ĐỀ XUẤT MỚI</div>
+                    <div style="font-size:15px;color:#ffffff;font-weight:800;margin-top:2px;">{{PENDING_TIME}}</div>
+                    <div style="font-size:12px;color:#fde68a;margin-top:4px;">Thời lượng: {{DURATION}} phút · Booking #{{BOOKING_ID}}</div>
+                  </div>
                 </div>
-                """.formatted(
-                mentorName != null ? mentorName : "Mentor",
-                menteeName != null ? menteeName : "Học viên",
-                courseCode, bookingId,
-                oldTimeStr, pendingTimeStr, durationMin, sessionsUrl
+                """
+                .replace("{{OLD_TIME}}", escapeHtml(oldTimeStr))
+                .replace("{{PENDING_TIME}}", escapeHtml(pendingTimeStr))
+                .replace("{{DURATION}}", String.valueOf(durationMin))
+                .replace("{{BOOKING_ID}}", escapeHtml(bookingId));
+
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.AMBER,
+                MENTOR_PORTAL_SUBTITLE,
+                "Học viên xin đổi lịch môn " + courseCode + " sang " + pendingTimeStr + ". Vui lòng phản hồi.",
+                "⏳ CHỜ PHÊ DUYỆT ĐỔI LỊCH",
+                "Học Viên Xin Đổi Giờ Học",
+                "Xin chào <strong style=\"color:#ffffff;\">" + safeMentor + "</strong>, học viên <strong style=\"color:#fde68a;\">" + safeMentee + "</strong> đã gửi yêu cầu đổi lịch môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong> trong khung 12h – 24h trước buổi học.",
+                body,
+                "⚡ Xem & Phản Hồi Yêu Cầu",
+                frontendUrl("/mentor/sessions?tab=Reschedule"),
+                null, null
         );
 
         sendEmailDirect(mentorEmail, "[DynForge] Yêu cầu đổi lịch học môn " + courseCode + " từ " + (menteeName != null ? menteeName : "học viên"), html);
@@ -940,7 +863,9 @@ public class MailService {
         if (menteeEmail == null || menteeEmail.isBlank()) return;
 
         String formattedTimeStr = formatVnDateTimeRange(newStartAt, durationMin);
-        String dashboardUrl = (frontendBaseUrl != null ? frontendBaseUrl : "http://localhost:5173") + "/dashboard/sessions";
+        String safeMentee = escapeHtml(menteeName != null && !menteeName.isBlank() ? menteeName : "Học viên");
+        String safeMentor = escapeHtml(mentorName != null && !mentorName.isBlank() ? mentorName : "Mentor");
+        String safeCourse = escapeHtml(courseCode != null ? courseCode : "");
 
         if (!isConfigured()) {
             log.info("[Reschedule Response] (Mail not configured) Booking #{}: Mentor {} {} reschedule. Time: {}",
@@ -948,41 +873,56 @@ public class MailService {
             return;
         }
 
-        String html = accepted ? """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#10b981;margin:0 0 12px">DynForge - Yêu Cầu Đổi Lịch Đã Được Chấp Nhận</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Mentor <b>%s</b> đã chấp nhận yêu cầu đổi lịch buổi học môn <b>%s</b> (Booking #%s).</p>
-                  <div style="background:#081b38;border:1px solid #10b981;border-radius:8px;padding:16px;margin:16px 0">
-                    <p style="margin:4px 0;color:#34d399;font-size:16px;font-weight:700">Lịch học mới chính thức: %s</p>
-                    <p style="margin:4px 0;color:#cbd5e1">Thời lượng: %d phút</p>
-                  </div>
-                  <p><a href="%s" style="color:#38bdf8;font-weight:700">Xem chi tiết trên Dashboard</a></p>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
-                </div>
-                """.formatted(
-                menteeName != null ? menteeName : "Học viên",
-                mentorName != null ? mentorName : "Mentor",
-                courseCode, bookingId,
-                formattedTimeStr, durationMin, dashboardUrl
-        ) : """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#ef4444;margin:0 0 12px">DynForge - Yêu Cầu Đổi Lịch Bị Từ Chối</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Mentor <b>%s</b> không thể sắp xếp khung giờ mới và đã từ chối yêu cầu đổi lịch môn <b>%s</b> (Booking #%s).</p>
-                  <div style="background:#081b38;border:1px solid #ef4444;border-radius:8px;padding:16px;margin:16px 0">
-                    <p style="margin:4px 0;color:#f87171">Lịch học vẫn giữ nguyên mốc cũ:</p>
-                    <p style="margin:4px 0;color:#f8fafc;font-size:16px;font-weight:700">%s</p>
-                  </div>
-                  <p><a href="%s" style="color:#38bdf8;font-weight:700">Xem chi tiết trên Dashboard</a></p>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
-                </div>
-                """.formatted(
-                menteeName != null ? menteeName : "Học viên",
-                mentorName != null ? mentorName : "Mentor",
-                courseCode, bookingId,
-                formattedTimeStr, dashboardUrl
-        );
+        String html;
+        if (accepted) {
+            String body = """
+                    <div style="background-color:#062620;background-image:linear-gradient(180deg,#062620 0%,#062620 100%);border:1.5px solid #10b981;border-radius:16px;padding:18px 20px;">
+                      <div style="font-size:11px;font-weight:800;color:#6ee7b7;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">LỊCH HỌC CHÍNH THỨC MỚI (GMT+7)</div>
+                      <div style="font-size:16px;font-weight:800;color:#ffffff;">{{TIME_STR}}</div>
+                      <div style="font-size:12px;color:#a7f3d0;margin-top:6px;">Thời lượng: {{DURATION}} phút · Booking #{{BOOKING_ID}}</div>
+                    </div>
+                    """
+                    .replace("{{TIME_STR}}", escapeHtml(formattedTimeStr))
+                    .replace("{{DURATION}}", String.valueOf(durationMin))
+                    .replace("{{BOOKING_ID}}", escapeHtml(bookingId));
+
+            html = buildUnifiedEmailLayout(
+                    EmailAccent.EMERALD,
+                    DEFAULT_PORTAL_SUBTITLE,
+                    "Lịch học mới chính thức môn " + courseCode + ": " + formattedTimeStr,
+                    "✓ ĐỔI LỊCH ĐƯỢC CHẤP NHẬN",
+                    "Lịch Học Mới Đã Được Xác Nhận",
+                    "Xin chào <strong style=\"color:#ffffff;\">" + safeMentee + "</strong>, Mentor <strong style=\"color:#6ee7b7;\">" + safeMentor + "</strong> đã đồng ý yêu cầu đổi lịch buổi học môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong> của bạn.",
+                    body,
+                    "📅 Xem Lịch Học Mới",
+                    frontendUrl("/dashboard/sessions"),
+                    null, null
+            );
+        } else {
+            String body = """
+                    <div style="background-color:#280b10;background-image:linear-gradient(180deg,#280b10 0%,#280b10 100%);border:1.5px solid #ef4444;border-radius:16px;padding:18px 20px;">
+                      <div style="font-size:11px;font-weight:800;color:#fecaca;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">THỜI GIAN GIỮ NGUYÊN (GMT+7)</div>
+                      <div style="font-size:16px;font-weight:800;color:#ffffff;">{{TIME_STR}}</div>
+                      <div style="font-size:12px;color:#fca5a5;margin-top:6px;">Booking #{{BOOKING_ID}} · Bạn có thể nhắn tin trực tiếp với Mentor để trao đổi thêm.</div>
+                    </div>
+                    """
+                    .replace("{{TIME_STR}}", escapeHtml(formattedTimeStr))
+                    .replace("{{BOOKING_ID}}", escapeHtml(bookingId));
+
+            html = buildUnifiedEmailLayout(
+                    EmailAccent.ROSE,
+                    DEFAULT_PORTAL_SUBTITLE,
+                    "Mentor không thể sắp xếp giờ mới — lịch học môn " + courseCode + " giữ nguyên mốc cũ.",
+                    "✕ YÊU CẦU ĐỔI LỊCH BỊ TỪ CHỐI",
+                    "Lịch Học Giữ Nguyên Mốc Cũ",
+                    "Xin chào <strong style=\"color:#ffffff;\">" + safeMentee + "</strong>, Mentor <strong style=\"color:#ffffff;\">" + safeMentor + "</strong> chưa thể sắp xếp khung giờ mới bạn đề xuất cho môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong>.",
+                    body,
+                    "📅 Xem Lịch Học Trên Dashboard",
+                    frontendUrl("/dashboard/sessions"),
+                    "Nhắn tin trao đổi với Mentor →",
+                    frontendUrl("/messages")
+            );
+        }
 
         String subject = accepted
                 ? "[DynForge] Mentor đã chấp nhận yêu cầu đổi lịch môn " + courseCode
@@ -1000,29 +940,59 @@ public class MailService {
             String courseCode,
             String refundDetail
     ) {
+        sendCancellationNotification(recipientEmail, recipientName, actorName, bookingId, courseCode, refundDetail, false);
+    }
+
+    @Async
+    public void sendCancellationNotification(
+            String recipientEmail,
+            String recipientName,
+            String actorName,
+            String bookingId,
+            String courseCode,
+            String refundDetail,
+            boolean recipientIsMentor
+    ) {
         if (recipientEmail == null || recipientEmail.isBlank()) return;
 
         if (!isConfigured()) {
-            log.info("[Cancellation Notice] (Mail not configured) Booking #{} cancelled by {}. Details: {}",
-                    bookingId, actorName, refundDetail);
+            log.info("[Cancellation Notice] (Mail not configured) Booking #{} cancelled by {} (recipientIsMentor={}). Details: {}",
+                    bookingId, actorName, recipientIsMentor, refundDetail);
             return;
         }
 
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#ef4444;margin:0 0 12px">DynForge - Thông Báo Hủy Buổi Học</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Buổi học môn <b>%s</b> (Booking #%s) đã được hủy bởi <b>%s</b>.</p>
-                  <div style="background:#081b38;border:1px solid #ef4444;border-radius:8px;padding:16px;margin:16px 0">
-                    <p style="margin:4px 0;color:#cbd5e1">Thông tin chi tiết: <b>%s</b></p>
-                  </div>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
+        String safeRecipient = escapeHtml(recipientName != null && !recipientName.isBlank() ? recipientName : "Bạn");
+        String safeActor = escapeHtml(actorName != null && !actorName.isBlank() ? actorName : "Hệ thống");
+        String safeCourse = escapeHtml(courseCode != null ? courseCode : "");
+        String safeDetail = escapeHtml(refundDetail != null ? refundDetail : "");
+
+        String body = """
+                <div style="background-color:#280b10;background-image:linear-gradient(180deg,#280b10 0%,#280b10 100%);border:1.5px solid #ef4444;border-radius:16px;padding:18px 20px;">
+                  <div style="font-size:11px;font-weight:800;color:#fecaca;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">CHI TIẾT XỬ LÝ KÝ QUỸ ESCROW</div>
+                  <p style="margin:0;font-size:14px;color:#ffffff;line-height:1.6;">{{DETAIL}}</p>
+                  <div style="font-size:12px;color:#fca5a5;margin-top:8px;">Mã lịch hẹn: #{{BOOKING_ID}}</div>
                 </div>
-                """.formatted(
-                recipientName != null ? recipientName : "Bạn",
-                courseCode, bookingId,
-                actorName != null ? actorName : "Hệ thống",
-                refundDetail
+                """
+                .replace("{{DETAIL}}", safeDetail)
+                .replace("{{BOOKING_ID}}", escapeHtml(bookingId));
+
+        String ctaText = recipientIsMentor ? "💼 Xem Ví & Thu Nhập Mentor" : "💳 Kiểm Tra Ví DynForge";
+        String ctaUrl = recipientIsMentor ? frontendUrl("/mentor/earnings") : frontendUrl("/dashboard/wallet");
+        String secondaryText = recipientIsMentor ? "Xem danh sách buổi dạy →" : "Tìm Mentor khác →";
+        String secondaryUrl = recipientIsMentor ? frontendUrl("/mentor/sessions?tab=Cancelled") : frontendUrl("/mentors");
+
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.ROSE,
+                recipientIsMentor ? MENTOR_PORTAL_SUBTITLE : DEFAULT_PORTAL_SUBTITLE,
+                "Buổi học môn " + courseCode + " đã được hủy. " + (refundDetail != null ? refundDetail : ""),
+                "✕ THÔNG BÁO HỦY BUỔI HỌC",
+                "Buổi Học Đã Được Hủy",
+                "Xin chào <strong style=\"color:#ffffff;\">" + safeRecipient + "</strong>, buổi học môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong> đã được hủy bởi <strong style=\"color:#ffffff;\">" + safeActor + "</strong>.",
+                body,
+                ctaText,
+                ctaUrl,
+                secondaryText,
+                secondaryUrl
         );
 
         sendEmailDirect(recipientEmail, "[DynForge] Thông báo hủy buổi học môn " + courseCode, html);
@@ -1044,50 +1014,47 @@ public class MailService {
             return;
         }
 
-        String warningBox = hoursElapsed >= 12
+        boolean urgent = hoursElapsed >= 12;
+        String safeMentor = escapeHtml(mentorName != null && !mentorName.isBlank() ? mentorName : "Mentor");
+        String safeCourse = escapeHtml(courseCode != null ? courseCode : "");
+
+        String body = urgent
                 ? """
-                  <div style="background:#450a0a;border:1px solid #ef4444;border-radius:8px;padding:16px;margin:16px 0;color:#fecaca">
-                    <p style="margin:0;font-weight:bold">CẢNH BÁO QUAN TRỌNG:</p>
-                    <p style="margin:4px 0">Buổi học đã kết thúc được 12 tiếng. Nếu bạn không bấm xác nhận trước mốc 24 tiếng sau khi buổi học kết thúc, hệ thống sẽ tự động coi là No-show (vắng mặt) và hoàn tiền 100%% cho học viên!</p>
+                  <div style="background-color:#280b10;background-image:linear-gradient(180deg,#280b10 0%,#280b10 100%);border:1.5px solid #ef4444;border-radius:16px;padding:18px 20px;color:#fecaca;font-size:13px;line-height:1.65;">
+                    <strong style="color:#ffffff;display:block;margin-bottom:6px;">⚠️ CẢNH BÁO QUAN TRỌNG:</strong>
+                    Buổi học đã kết thúc được <strong>{{HOURS}} tiếng</strong>. Nếu bạn không bấm <strong>Xác nhận đã dạy (Mark Taught)</strong> trước mốc <strong>24 tiếng</strong> sau khi buổi học kết thúc, hệ thống sẽ tự động coi là <strong>No-show (vắng mặt)</strong> và hoàn tiền 100% về ví học viên!
                   </div>
-                  """
+                  """.replace("{{HOURS}}", String.valueOf(hoursElapsed))
                 : """
-                  <div style="background:#081b38;border:1px solid #38bdf8;border-radius:8px;padding:16px;margin:16px 0;color:#e0f2fe">
-                    <p style="margin:0">Vui lòng truy cập trang cá nhân của bạn để bấm <b>Xác nhận đã dạy (Mark Taught)</b> để hoàn tất buổi học và mở khóa tiền thù lao ký quỹ.</p>
+                  <div style="background-color:#271707;background-image:linear-gradient(180deg,#271707 0%,#271707 100%);border:1.5px solid #f59e0b;border-radius:16px;padding:18px 20px;color:#fde68a;font-size:13px;line-height:1.65;">
+                    Vui lòng mở tab <strong>Đã nhận</strong> trên danh sách buổi dạy và bấm <strong>Xác nhận đã dạy (Mark Taught)</strong> để hoàn tất buổi học và mở khóa tiền thù lao ký quỹ.
                   </div>
                   """;
 
-        String subject = hoursElapsed >= 12
+        String subject = urgent
                 ? "[DynForge - CẢNH BÁO] Xác nhận buổi dạy môn " + courseCode + " trước mốc 24h (No-show)"
                 : "[DynForge] Nhắc nhở: Xác nhận đã dạy buổi học môn " + courseCode;
 
-        String sessionUrl = frontendBaseUrl + "/mentor/sessions";
-
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#38bdf8;margin:0 0 12px">DynForge - Nhắc Nhở Xác Nhận Buổi Học</h2>
-                  <p>Xin chào Mentor <b>%s</b>,</p>
-                  <p>Buổi dạy môn <b>%s</b> (Mã booking: <b>#%s</b>) đã kết thúc được khoảng <b>%d tiếng</b>, nhưng hệ thống ghi nhận bạn chưa bấm xác nhận hoàn tất buổi dạy.</p>
-                  %s
-                  <div style="text-align:center;margin:24px 0">
-                    <a href="%s" style="background:#3b82f6;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:bold;display:inline-block">Đến Danh Sách Buổi Dạy</a>
-                  </div>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
-                </div>
-                """.formatted(
-                mentorName != null ? mentorName : "Mentor",
-                courseCode, bookingId, hoursElapsed,
-                warningBox,
-                sessionUrl
+        String html = buildUnifiedEmailLayout(
+                urgent ? EmailAccent.ROSE : EmailAccent.AMBER,
+                MENTOR_PORTAL_SUBTITLE,
+                urgent
+                        ? "Chỉ còn chưa đầy 12 giờ trước khi hệ thống tự động hoàn tiền No-show cho học viên!"
+                        : "Bấm 'Đã dạy xong' để bắt đầu giải ngân thù lao về ví Mentor của bạn.",
+                urgent ? "🚨 CẢNH BÁO TRƯỚC MỐC 24H NO-SHOW" : "⏰ NHẮC NHỞ XÁC NHẬN BUỔI DẠY",
+                urgent ? "Sắp Hết Hạn Xác Nhận Đã Dạy!" : "Đừng Quên Bấm \"Đã Dạy Xong\"",
+                "Xin chào Mentor <strong style=\"color:#ffffff;\">" + safeMentor + "</strong>, buổi dạy môn <strong style=\"color:#ffffff;\">" + safeCourse + "</strong> (Mã <span style=\"color:#38bdf8;font-family:monospace;\">#" + escapeHtml(bookingId) + "</span>) đã kết thúc được <strong style=\"color:" + (urgent ? "#fca5a5" : "#fde68a") + ";\">" + hoursElapsed + " tiếng</strong> nhưng bạn chưa xác nhận hoàn tất.",
+                body,
+                "✓ Đến Danh Sách Buổi Dạy Ngay",
+                frontendUrl("/mentor/sessions?tab=Accepted"),
+                null, null
         );
 
         sendEmailDirect(mentorEmail, subject, html);
     }
 
-    /**
-     * Sends an automated email to a mentor when their verification application is approved by admin,
-     * confirming their official mentor status, course approval, and next steps.
-     */
+    // ── 5. Mentor Verification Decision Emails (Approved & Rejected) ───────────
+
     @Async
     public void sendMentorApprovalSuccessEmail(
             String mentorEmail,
@@ -1101,31 +1068,19 @@ public class MailService {
             return;
         }
 
-        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
-        ZonedDateTime nowVn = ZonedDateTime.now(vnZone);
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("HH:mm - EEEE, 'ngày' dd/MM/yyyy", Locale.forLanguageTag("vi-VN"));
+        ZonedDateTime nowVn = ZonedDateTime.now(VN_ZONE);
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("HH:mm - EEEE, 'ngày' dd/MM/yyyy", VI_LOCALE);
         String rawApprovedAt = nowVn.format(formatter);
-        String approvedAtStr = rawApprovedAt;
-        if (rawApprovedAt != null && !rawApprovedAt.isEmpty()) {
-            approvedAtStr = Character.toUpperCase(rawApprovedAt.charAt(0)) + rawApprovedAt.substring(1);
-        }
+        String approvedAtStr = (rawApprovedAt != null && !rawApprovedAt.isEmpty())
+                ? Character.toUpperCase(rawApprovedAt.charAt(0)) + rawApprovedAt.substring(1)
+                : "";
 
-        String greetingMentor = (mentorName != null && !mentorName.isBlank()) ? mentorName : "Giảng viên";
-        String effectiveCourse = (courseCode != null && !courseCode.isBlank()) ? courseCode : "Chuyên môn học thuật";
-        String effectiveGrade = (claimedGrade != null && !claimedGrade.isBlank()) ? claimedGrade : "Đạt chuẩn";
+        String greetingMentor = (mentorName != null && !mentorName.isBlank()) ? mentorName.trim() : "Giảng viên";
+        String effectiveCourse = (courseCode != null && !courseCode.isBlank()) ? courseCode.trim() : "Chuyên môn học thuật";
+        String effectiveGrade = (claimedGrade != null && !claimedGrade.isBlank()) ? claimedGrade.trim() : "Đạt chuẩn";
         String effectiveNote = (adminNote != null && !adminNote.isBlank())
-                ? adminNote
+                ? adminNote.trim()
                 : "Hồ sơ và chứng chỉ của bạn đã được kiểm tra tính hợp lệ và đáp ứng đầy đủ tiêu chuẩn giảng dạy của DynForge.";
-
-        String dashboardUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
-                ? frontendBaseUrl + "/mentor/dashboard"
-                : "http://localhost:5173/mentor/dashboard";
-        String availabilityUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
-                ? frontendBaseUrl + "/mentor/availability"
-                : "http://localhost:5173/mentor/availability";
-        String profileUrl = (frontendBaseUrl != null && !frontendBaseUrl.isBlank())
-                ? frontendBaseUrl + "/mentor/profile"
-                : "http://localhost:5173/mentor/profile";
 
         if (!isConfigured()) {
             log.info("[Mentor Approval Email] (Mail not configured) Mentor {} ({}) approved for course {} with grade {}",
@@ -1133,205 +1088,50 @@ public class MailService {
             return;
         }
 
-        String html = """
-                <!DOCTYPE html>
-                <html lang="vi">
-                <head>
-                  <meta charset="UTF-8">
-                  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                  <meta name="color-scheme" content="light only">
-                  <meta name="supported-color-schemes" content="light only">
-                  <title>Chúc mừng! Bạn đã trở thành Mentor chính thức của DynForge</title>
-                  <style>
-                    :root {
-                      color-scheme: light only;
-                      supported-color-schemes: light only;
-                    }
-                    body, table, td, div, p, span, h1, h2 {
-                      -webkit-font-smoothing: antialiased;
-                    }
-                  </style>
-                </head>
-                <body style="margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;width:100% !important;min-height:100vh;">
-                  
-                  <!-- Full-width outer wrapper with anti-inversion gradient -->
-                  <table width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#020b18" style="width:100%;margin:0;padding:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);table-layout:fixed;">
-                    <tr>
-                      <td align="center" bgcolor="#020b18" style="padding:0;margin:0;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                        
-                        <!-- Top Full-Bleed Brand Header -->
-                        <div style="width:100%;background:linear-gradient(180deg, #07152d 0%, #020b18 100%);border-bottom:2px solid #10b981;padding:40px 20px 32px;text-align:center;box-sizing:border-box;">
-                          <h1 style="color:#ffffff;margin:0 0 6px;font-size:28px;font-weight:900;letter-spacing:1px;text-transform:uppercase;">
-                            Dyn<span style="color:#10b981;">Forge</span>
-                          </h1>
-                          <p style="color:#6ee7b7;margin:0;font-size:12px;text-transform:uppercase;letter-spacing:2px;font-weight:700;">
-                            Cổng Quản Lý Giảng Viên & Cố Vấn Học Thuật
-                          </p>
-                        </div>
+        String profileUrl = frontendUrl("/mentor/profile");
+        String availabilityUrl = frontendUrl("/mentor/availability");
 
-                        <!-- Main Content Container (880px Spacious Cockpit View) with anti-inversion background -->
-                        <div style="width:100%;max-width:880px;margin:0 auto;padding:40px 24px;text-align:left;box-sizing:border-box;background-color:#020b18;background-image:linear-gradient(180deg, #020b18 0%, #020b18 100%);background:linear-gradient(180deg, #020b18 0%, #020b18 100%);">
-                          
-                          <!-- Salutation & Status Badge -->
-                          <div style="text-align:center;margin-bottom:36px;">
-                            <div style="display:inline-block;background-color:#064e3b;background-image:linear-gradient(180deg, #064e3b 0%, #064e3b 100%);color:#6ee7b7;padding:8px 24px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid #059669;letter-spacing:0.5px;margin-bottom:16px;">
-                              🎉 HỒ SƠ ĐÃ ĐƯỢC DUYỆT CHÍNH THỨC
-                            </div>
-                            <h2 style="color:#ffffff;margin:0 0 10px;font-size:26px;font-weight:800;letter-spacing:-0.5px;">
-                              Chúc Mừng! Bạn Đã Trở Thành Mentor DynForge
-                            </h2>
-                            <p style="color:#94a3b8;margin:0 auto;font-size:15px;line-height:1.6;max-width:640px;">
-                              Xin chào <strong style="color:#ffffff;">{{MENTOR_NAME}}</strong>, hồ sơ đăng ký trở thành Mentor của bạn cho môn <strong style="color:#38bdf8;">{{COURSE_CODE}}</strong> đã được Ban Quản Trị DynForge phê duyệt thành công. Tài khoản của bạn hiện đã được kích hoạt đầy đủ quyền hạn Mentor chính thức!
-                            </p>
-                          </div>
-
-                          <!-- 1. Highlight Spotlight: Verification & Approved Course Details -->
-                          <div style="background-color:#081b38;background-image:linear-gradient(180deg, #081b38 0%, #081b38 100%);background:linear-gradient(180deg, #081b38 0%, #081b38 100%);border:2px solid #10b981;border-radius:20px;padding:32px;margin-bottom:30px;box-shadow:0 0 35px rgba(16,185,129,0.25);">
-                            <div style="font-size:12px;font-weight:800;color:#6ee7b7;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              🎖️ THÔNG TIN PHÊ DUYỆT CHUYÊN MÔN HỌC THUẬT
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;font-size:15px;">
-                              <tr>
-                                <td style="padding:10px 0;width:35%;color:#94a3b8;border-bottom:1px solid #1e293b;">Môn học phê chuẩn:</td>
-                                <td style="padding:10px 0;color:#ffffff;font-size:18px;font-weight:800;border-bottom:1px solid #1e293b;">
-                                  {{COURSE_CODE}}
-                                  <span style="display:inline-block;background-color:#064e3b;color:#6ee7b7;font-size:12px;font-weight:700;padding:4px 10px;border-radius:6px;margin-left:8px;border:1px solid #059669;">
-                                    ✓ ĐÃ CHỨNG THỰC
-                                  </span>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Điểm số / Xếp loại:</td>
-                                <td style="padding:10px 0;color:#38bdf8;font-weight:700;border-bottom:1px solid #1e293b;">{{CLAIMED_GRADE}}</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;border-bottom:1px solid #1e293b;">Thời điểm phê duyệt:</td>
-                                <td style="padding:10px 0;color:#f8fafc;font-weight:600;border-bottom:1px solid #1e293b;">{{APPROVED_AT_STR}} (GMT+7)</td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;color:#94a3b8;vertical-align:top;">Ghi chú từ Ban Quản Trị:</td>
-                                <td style="padding:10px 0;color:#cbd5e1;line-height:1.6;">{{ADMIN_NOTE}}</td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 2. Mentor Privileges Showcase -->
-                          <div style="background-color:#0b152d;background-image:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);background:linear-gradient(180deg, #0b152d 0%, #0b152d 100%);border:1px solid #1e293b;border-radius:20px;padding:28px 32px;margin-bottom:30px;">
-                            <div style="font-size:12px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:18px;">
-                              🌟 ĐẶC QUYỀN MENTOR CHÍNH THỨC DYNFORGE
-                            </div>
-                            
-                            <table style="width:100%;border-collapse:collapse;font-size:14px;line-height:1.6;">
-                              <tr>
-                                <td style="padding:10px 0;vertical-align:top;width:40px;font-size:20px;">🛡️</td>
-                                <td style="padding:10px 0;vertical-align:top;border-bottom:1px solid #1e293b;">
-                                  <strong style="color:#ffffff;">Huy hiệu Xác thực Uy tín (Verified Badge):</strong>
-                                  <div style="color:#94a3b8;margin-top:2px;">Hồ sơ của bạn được gắn biểu tượng chứng thực, giúp gia tăng tối đa niềm tin với sinh viên và được ưu tiên gợi ý trên bảng tìm kiếm.</div>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;vertical-align:top;width:40px;font-size:20px;">💼</td>
-                                <td style="padding:10px 0;vertical-align:top;border-bottom:1px solid #1e293b;">
-                                  <strong style="color:#ffffff;">Chủ động nguồn thu nhập & Escrow bảo vệ:</strong>
-                                  <div style="color:#94a3b8;margin-top:2px;">Tự do cài đặt học phí 1-kèm-1 hoặc nhóm học tập. Tiền được lưu giữ trong Quỹ Ký Quỹ Escrow và giải ngân ngay về ví của bạn khi kết thúc buổi dạy.</div>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;vertical-align:top;width:40px;font-size:20px;">📅</td>
-                                <td style="padding:10px 0;vertical-align:top;border-bottom:1px solid #1e293b;">
-                                  <strong style="color:#ffffff;">Linh hoạt thời gian dạy:</strong>
-                                  <div style="color:#94a3b8;margin-top:2px;">Chủ động bật/tắt các khung giờ rảnh theo tuần. Mentee chỉ có thể đặt lịch theo thời gian bạn đã thiết lập sẵn.</div>
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style="padding:10px 0;vertical-align:top;width:40px;font-size:20px;">🤖</td>
-                                <td style="padding:10px 0;vertical-align:top;">
-                                  <strong style="color:#ffffff;">Hạ tầng công nghệ toàn diện:</strong>
-                                  <div style="color:#94a3b8;margin-top:2px;">Tích hợp sẵn phòng học video trực tuyến, lịch nhắc tự động qua email và trợ lý AI thông minh hỗ trợ giải đáp học thuật.</div>
-                                </td>
-                              </tr>
-                            </table>
-                          </div>
-
-                          <!-- 3. Next Steps Guide -->
-                          <div style="background-color:#06231c;background-image:linear-gradient(180deg, #06231c 0%, #06231c 100%);background:linear-gradient(180deg, #06231c 0%, #06231c 100%);border-left:4px solid #10b981;border-radius:12px;padding:24px;margin-bottom:32px;">
-                            <strong style="color:#6ee7b7;font-size:15px;display:block;margin-bottom:12px;">
-                              🚀 3 Bước Tiếp Theo Để Bắt Đầu Nhận Buổi Dạy Đầu Tiên:
-                            </strong>
-                            <ol style="margin:0;padding-left:20px;color:#d1fae5;font-size:14px;line-height:1.8;">
-                              <li><strong>Cập nhật Hồ sơ Mentor:</strong> Thêm tiểu sử (Bio), kinh nghiệm cá nhân, bằng cấp và hình ảnh đại diện tại <a href="{{PROFILE_URL}}" style="color:#38bdf8;text-decoration:underline;">Hồ sơ giảng viên</a>.</li>
-                              <li><strong>Thiết lập Lịch rảnh (Availability):</strong> Chọn các khung giờ trong tuần bạn sẵn sàng dạy học tại <a href="{{AVAILABILITY_URL}}" style="color:#38bdf8;text-decoration:underline;">Quản lý lịch rảnh</a>.</li>
-                              <li><strong>Sẵn sàng đón học viên:</strong> Khi học viên đặt lịch và thanh toán thành công, bạn sẽ nhận được thông báo tức thì qua email và chuông hệ thống!</li>
-                            </ol>
-                          </div>
-
-                          <!-- 4. Primary CTA Button -->
-                          <div style="text-align:center;margin:40px 0 36px;">
-                            <a href="{{DASHBOARD_URL}}" target="_blank" style="display:inline-block;background:linear-gradient(135deg, #10b981 0%, #0284c7 100%);color:#ffffff;font-size:18px;font-weight:800;text-decoration:none;padding:18px 48px;border-radius:14px;box-shadow:0 6px 25px rgba(16,185,129,0.4);letter-spacing:0.5px;">
-                              🚀 TRUY CẬP BẢNG ĐIỀU KHIỂN MENTOR
-                            </a>
-                            <div style="margin-top:16px;">
-                              <a href="{{AVAILABILITY_URL}}" target="_blank" style="color:#6ee7b7;font-size:14px;font-weight:600;text-decoration:underline;">
-                                Cài đặt khung giờ rảnh & biểu phí giảng dạy →
-                              </a>
-                            </div>
-                          </div>
-
-                          <p style="color:#64748b;font-size:13px;line-height:1.6;margin:0;text-align:center;">
-                            * Nếu bạn cần bất kỳ hỗ trợ nào về cách vận hành hoặc chính sách giảng dạy, đừng ngần ngại liên hệ với Ban Hỗ Trợ DynForge.
-                          </p>
-
-                        </div>
-
-                        <!-- Full-Bleed Footer -->
-                        <div style="width:100%;background-color:#010712;background-image:linear-gradient(180deg, #010712 0%, #010712 100%);background:linear-gradient(180deg, #010712 0%, #010712 100%);border-top:1px solid #1e293b;padding:36px 20px;text-align:center;box-sizing:border-box;">
-                          <p style="margin:0 0 6px;font-size:14px;font-weight:700;color:#94a3b8;">
-                            DynForge Platform — Build People. Forge Futures.
-                          </p>
-                          <p style="margin:0 0 8px;font-size:12px;color:#64748b;">
-                            Cổng thông tin giảng viên và cố vấn học thuật DynForge. Vui lòng không phản hồi trực tiếp vào địa chỉ này.
-                          </p>
-                          <p style="margin:0;font-size:12px;color:#475569;">
-                            © 2026 DynForge. Mọi quyền được bảo lưu.
-                          </p>
-                        </div>
-
-                      </td>
-                    </tr>
+        String body = """
+                <div style="background-color:#062620;background-image:linear-gradient(180deg,#062620 0%,#062620 100%);border:1.5px solid #10b981;border-radius:16px;padding:18px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#6ee7b7;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">🎖️ THÔNG TIN PHÊ DUYỆT CHUYÊN MÔN</div>
+                  <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+                    {{ROWS}}
                   </table>
+                </div>
 
-                </body>
-                </html>
+                <div style="background-color:#0b152d;border-left:3px solid #10b981;border-radius:12px;padding:16px 18px;font-size:13px;color:#d1fae5;line-height:1.75;">
+                  <strong style="color:#6ee7b7;display:block;margin-bottom:6px;">🚀 3 bước nhận buổi dạy đầu tiên:</strong>
+                  1. Hoàn thiện tiểu sử (Bio) &amp; ảnh đại diện tại <a href="{{PROFILE_URL}}" target="_blank" style="color:#38bdf8;text-decoration:underline;">Hồ sơ Mentor</a>.<br/>
+                  2. Bật các khung giờ rảnh hàng tuần tại <a href="{{AVAILABILITY_URL}}" target="_blank" style="color:#38bdf8;text-decoration:underline;">Quản lý lịch rảnh</a>.<br/>
+                  3. Nhận thông báo tức thì khi học viên đặt lịch &amp; thanh toán ký quỹ Escrow.
+                </div>
                 """
-                .replace("{{MENTOR_NAME}}", greetingMentor)
-                .replace("{{COURSE_CODE}}", effectiveCourse)
-                .replace("{{CLAIMED_GRADE}}", effectiveGrade)
-                .replace("{{APPROVED_AT_STR}}", approvedAtStr)
-                .replace("{{ADMIN_NOTE}}", effectiveNote)
-                .replace("{{DASHBOARD_URL}}", dashboardUrl)
-                .replace("{{PROFILE_URL}}", profileUrl)
-                .replace("{{AVAILABILITY_URL}}", availabilityUrl);
+                .replace("{{ROWS}}",
+                        detailRow("Môn phê chuẩn", escapeHtml(effectiveCourse) + " <span style=\"display:inline-block;background:#064e3b;border:1px solid #059669;color:#6ee7b7;font-size:11px;padding:2px 8px;border-radius:6px;margin-left:6px;\">✓ ĐÃ CHỨNG THỰC</span>", false)
+                                + detailRow("Điểm số / Xếp loại", "<span style=\"color:#38bdf8;\">" + escapeHtml(effectiveGrade) + "</span>", false)
+                                + detailRow("Thời điểm phê duyệt", escapeHtml(approvedAtStr) + " (GMT+7)", false)
+                                + detailRow("Ghi chú Admin", "<span style=\"color:#cbd5e1;font-weight:400;\">" + escapeHtml(effectiveNote) + "</span>", true)
+                )
+                .replace("{{PROFILE_URL}}", escapeHtml(profileUrl))
+                .replace("{{AVAILABILITY_URL}}", escapeHtml(availabilityUrl));
 
-        try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, "UTF-8");
-            String sender = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail : username;
-            helper.setFrom(sender, senderName);
-            helper.setTo(mentorEmail);
-            helper.setSubject("[DynForge] Chúc mừng! Hồ sơ Mentor môn " + effectiveCourse + " của bạn đã được phê duyệt");
-            helper.setText(html, true);
-            mailSender.send(message);
-            log.info("Mentor approval email sent successfully to {} for course {}", mentorEmail, effectiveCourse);
-        } catch (Exception e) {
-            log.error("Failed to send mentor approval email to {}: {}", mentorEmail, e.getMessage());
-        }
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.EMERALD,
+                MENTOR_PORTAL_SUBTITLE,
+                "Hồ sơ Mentor môn " + effectiveCourse + " đã được phê duyệt — Bảng điều khiển giảng dạy đã mở khóa!",
+                "🎉 HỒ SƠ ĐÃ ĐƯỢC DUYỆT CHÍNH THỨC",
+                "Chúc Mừng! Bạn Đã Là Mentor DynForge",
+                "Xin chào <strong style=\"color:#ffffff;\">" + escapeHtml(greetingMentor) + "</strong>, hồ sơ chuyên môn môn <strong style=\"color:#6ee7b7;\">" + escapeHtml(effectiveCourse) + "</strong> của bạn đã được Ban Quản Trị DynForge phê duyệt thành công.",
+                body,
+                "🚀 Mở Bảng Điều Khiển Mentor",
+                frontendUrl("/mentor/dashboard"),
+                "Thiết lập khung giờ rảnh & học phí →",
+                availabilityUrl
+        );
+
+        sendEmailDirect(mentorEmail, "[DynForge] Chúc mừng! Hồ sơ Mentor môn " + effectiveCourse + " của bạn đã được phê duyệt", html);
     }
 
-    /**
-     * Sends an email notification to an applicant when their verification request is rejected,
-     * providing the admin reason and instructions on how to re-apply.
-     */
     @Async
     public void sendMentorRejectionEmail(
             String mentorEmail,
@@ -1341,12 +1141,11 @@ public class MailService {
     ) {
         if (mentorEmail == null || mentorEmail.isBlank()) return;
 
-        String greeting = (mentorName != null && !mentorName.isBlank()) ? mentorName : "Bạn";
-        String effectiveCourse = (courseCode != null && !courseCode.isBlank()) ? courseCode : "Chuyên môn học thuật";
+        String greeting = (mentorName != null && !mentorName.isBlank()) ? mentorName.trim() : "Bạn";
+        String effectiveCourse = (courseCode != null && !courseCode.isBlank()) ? courseCode.trim() : "Chuyên môn học thuật";
         String reason = (rejectionReason != null && !rejectionReason.isBlank())
-                ? rejectionReason
+                ? rejectionReason.trim()
                 : "Hồ sơ hoặc tài liệu minh chứng chưa đáp ứng đầy đủ tiêu chuẩn xác thực của DynForge.";
-        String reapplyUrl = (frontendBaseUrl != null ? frontendBaseUrl : "http://localhost:5173") + "/become-a-mentor";
 
         if (!isConfigured()) {
             log.info("[Mentor Rejection Email] (Mail not configured) Rejection notification sent to {}: Course={}, Reason={}",
@@ -1354,23 +1153,29 @@ public class MailService {
             return;
         }
 
-        String html = """
-                <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #1e293b;border-radius:12px;background:#020b18;color:#f8fafc">
-                  <h2 style="color:#ef4444;margin:0 0 12px">DynForge - Thông Báo Kết Quả Xét Duyệt Hồ Sơ</h2>
-                  <p>Xin chào <b>%s</b>,</p>
-                  <p>Cảm ơn bạn đã quan tâm và nộp hồ sơ trở thành Mentor môn <b>%s</b> trên nền tảng DynForge.</p>
-                  <p>Rất tiếc, sau khi xem xét kỹ lưỡng tài liệu đính kèm, Ban Quản Trị chưa thể phê duyệt yêu cầu này vào thời điểm hiện tại.</p>
-                  <div style="background:#450a0a;border:1px solid #ef4444;border-radius:8px;padding:16px;margin:16px 0;color:#fecaca">
-                    <p style="margin:0 0 6px;font-weight:bold;color:#f87171">Lý do từ Ban Kiểm Duyệt:</p>
-                    <p style="margin:0;line-height:1.5">%s</p>
-                  </div>
-                  <p>Bạn hoàn toàn có thể cập nhật lại bằng chứng học tập (bảng điểm rõ ràng, thông tin trùng khớp) và nộp lại đơn xét duyệt bất kỳ lúc nào.</p>
-                  <div style="text-align:center;margin:24px 0">
-                    <a href="%s" style="background:#3b82f6;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:bold;display:inline-block">Nộp Lại Đơn Xét Duyệt</a>
-                  </div>
-                  <p style="color:#64748b;font-size:12px;margin-top:24px">DynForge - Peer-to-Peer Academic Mentorship Platform</p>
+        String body = """
+                <div style="background-color:#280b10;background-image:linear-gradient(180deg,#280b10 0%,#280b10 100%);border:1.5px solid #ef4444;border-radius:16px;padding:18px 20px;margin-bottom:16px;">
+                  <div style="font-size:11px;font-weight:800;color:#fca5a5;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px;">LÝ DO TỪ BAN KIỂM DUYỆT</div>
+                  <p style="margin:0;font-size:14px;color:#ffffff;line-height:1.6;">{{REASON}}</p>
                 </div>
-                """.formatted(greeting, effectiveCourse, reason, reapplyUrl);
+                <div style="background-color:#0b152d;border:1px solid #1e293b;border-radius:12px;padding:14px 16px;font-size:12px;color:#94a3b8;line-height:1.6;">
+                  💡 Bạn hoàn toàn có thể cập nhật lại ảnh bảng điểm / minh chứng rõ nét và nộp lại đơn xét duyệt bất kỳ lúc nào.
+                </div>
+                """
+                .replace("{{REASON}}", escapeHtml(reason));
+
+        String html = buildUnifiedEmailLayout(
+                EmailAccent.ROSE,
+                MENTOR_PORTAL_SUBTITLE,
+                "Xem lý do từ Ban Kiểm Duyệt và hướng dẫn cập nhật minh chứng để nộp lại hồ sơ Mentor.",
+                "📋 KẾT QUẢ XÉT DUYỆT HỒ SƠ",
+                "Hồ Sơ Mentor Cần Bổ Sung Minh Chứng",
+                "Xin chào <strong style=\"color:#ffffff;\">" + escapeHtml(greeting) + "</strong>, cảm ơn bạn đã nộp đơn đăng ký Mentor môn <strong style=\"color:#ffffff;\">" + escapeHtml(effectiveCourse) + "</strong>. Hiện Ban Quản Trị chưa thể phê duyệt hồ sơ do lý do sau:",
+                body,
+                "🔄 Cập Nhật & Nộp Lại Hồ Sơ",
+                frontendUrl("/become-a-mentor/apply"),
+                null, null
+        );
 
         sendEmailDirect(mentorEmail, "[DynForge] Thông báo kết quả xét duyệt hồ sơ Mentor môn " + effectiveCourse, html);
     }
@@ -1391,4 +1196,3 @@ public class MailService {
         }
     }
 }
-
